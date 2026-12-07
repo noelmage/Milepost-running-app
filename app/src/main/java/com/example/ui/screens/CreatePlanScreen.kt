@@ -28,10 +28,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.DirectionsSubway
-import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Schedule
@@ -451,9 +451,9 @@ fun CreatePlanScreen(
                             ) {
                                 TravelMode.entries.forEach { mode ->
                                     val icon = when (mode) {
-                                        TravelMode.WALK -> Icons.Filled.DirectionsWalk
+                                        TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
                                         TravelMode.TRANSIT_WALK -> Icons.Filled.DirectionsSubway
-                                        TravelMode.BIKE_WALK -> Icons.Filled.DirectionsBike
+                                        TravelMode.BIKE_WALK -> Icons.AutoMirrored.Filled.DirectionsBike
                                     }
                                     val selected = state.travelMode == mode
                                     Surface(

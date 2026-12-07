@@ -269,20 +269,22 @@ object PaceProjectionEngine {
 
             val etaEpoch = plan.waveStartEpochMillis + runnerElapsedSec * 1000L
 
-            val transfer = if (idx == 0 || prevSpot == null) {
+            val priorSpot = prevSpot
+            val transfer = if (idx == 0 || priorSpot == null) {
                 null
             } else {
                 ViewingSpotOptimizer.estimateTransfer(
-                    prevSpot!!.latitude, prevSpot!!.longitude,
+                    priorSpot.latitude, priorSpot.longitude,
                     spot.latitude, spot.longitude,
                     travelMode, trafficLevel
                 )
             }
 
-            val marginMinutes = if (transfer == null || prevRunnerElapsedSec == null) {
+            val priorElapsedSec = prevRunnerElapsedSec
+            val marginMinutes = if (transfer == null || priorElapsedSec == null) {
                 plan.arrivalBufferMinutes + 10
             } else {
-                val gapMinutes = ((runnerElapsedSec - prevRunnerElapsedSec!!) / 60.0).roundToInt()
+                val gapMinutes = ((runnerElapsedSec - priorElapsedSec) / 60.0).roundToInt()
                 gapMinutes - transfer.totalMinutes
             }
 

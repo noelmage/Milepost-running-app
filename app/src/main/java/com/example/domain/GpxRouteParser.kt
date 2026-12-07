@@ -67,8 +67,9 @@ object GpxRouteParser {
                         if (tag == "wpt") {
                             val lat = currentWptLat
                             val lng = currentWptLng
-                            if (lat != null && lng != null && !currentWptName.isNullOrBlank()) {
-                                namedWaypoints.add(Triple(lat, lng, currentWptName!!))
+                            val wptName = currentWptName
+                            if (lat != null && lng != null && !wptName.isNullOrBlank()) {
+                                namedWaypoints.add(Triple(lat, lng, wptName))
                             }
                             currentWptLat = null
                             currentWptLng = null
