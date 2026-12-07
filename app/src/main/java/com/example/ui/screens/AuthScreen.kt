@@ -119,8 +119,8 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_auth_hero_1796601354330),
-                    contentDescription = "Supporters cheering along a sunlit marathon avenue beside a stone milepost",
+                    painter = painterResource(id = R.drawable.img_auth_hero_cheer_1796647586759),
+                    contentDescription = "Marathon supporters cheering with signs and cowbells beside a Mile 12 race banner",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
