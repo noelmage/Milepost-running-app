@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_milepost_logo_1796601353257"
+        android:drawable="@drawable/ic_milepost_emblem_1796647191661"
         android:gravity="center" />
 </layer-list>
