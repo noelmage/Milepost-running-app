@@ -252,7 +252,7 @@ fun PlansHubScreen(
             text = {
                 Text(
                     if (isOwner) {
-                        "This removes \"${pending.raceName}\" for you and disables its crew join code."
+                        "This removes \"${pending.raceName}\" for the entire crew, disables its join code, and deletes its viewing spots, crew records, and splits."
                     } else {
                         "You will leave \"${pending.raceName}\" and stop receiving live split updates."
                     }

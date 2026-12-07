@@ -89,7 +89,7 @@ private fun AuthenticatedMilepostNav(
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                PlansHubViewModel(MilepostRepository(db), currentUserId)
+                PlansHubViewModel(MilepostRepository(db), currentUserId, app.cacheDir)
             }
         }
     )

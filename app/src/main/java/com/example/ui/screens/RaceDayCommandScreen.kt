@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.ComputedSpotSchedule
 import com.example.domain.CrewMember
+import com.example.domain.CrewRole
 import com.example.domain.CrewStatus
 import com.example.domain.RaceFormatters
 import com.example.domain.RaceStatus
@@ -325,9 +327,7 @@ fun RaceDayCommandScreen(
                                                 onOpenReoptimize = { showReoptimizeSheet = true },
                                                 onOpenAddSpot = { showAddSpotSheet = true },
                                                 onRemoveSpot = viewModel::removeSpot,
-                                                onCheckInSpot = { spotId, spotName ->
-                                                    viewModel.checkInToSpot(spotId, spotName, CrewStatus.AT_SPOT, "Ready at $spotName!")
-                                                }
+                                                onCheckInSpot = viewModel::toggleItineraryCheckIn
                                             )
                                         }
                                         Column(
@@ -362,9 +362,7 @@ fun RaceDayCommandScreen(
                                         onOpenReoptimize = { showReoptimizeSheet = true },
                                         onOpenAddSpot = { showAddSpotSheet = true },
                                         onRemoveSpot = viewModel::removeSpot,
-                                        onCheckInSpot = { spotId, spotName ->
-                                            viewModel.checkInToSpot(spotId, spotName, CrewStatus.AT_SPOT, "Ready at $spotName!")
-                                        }
+                                        onCheckInSpot = viewModel::toggleItineraryCheckIn
                                     )
                                 }
                             }
@@ -384,6 +382,9 @@ fun RaceDayCommandScreen(
                             RaceDayTab.CREW -> {
                                 CrewAndSplitsPane(
                                     bundle = data,
+                                    isBusy = isBusy,
+                                    onRotateCrewCode = viewModel::rotateCrewCode,
+                                    onRemoveCrewMember = viewModel::removeCrewMember,
                                     onOpenSplitSheet = { showSplitSheet = true },
                                     onDeleteSplit = viewModel::deleteSplit,
                                     onUpdateMyCrew = { spotId, status, note ->
@@ -471,7 +472,7 @@ private fun ItineraryPane(
     onOpenReoptimize: () -> Unit,
     onOpenAddSpot: () -> Unit,
     onRemoveSpot: (String) -> Unit,
-    onCheckInSpot: (String, String) -> Unit
+    onCheckInSpot: (spotId: String, spotName: String, undo: Boolean) -> Unit
 ) {
     val context = LocalContext.current
 
@@ -538,6 +539,7 @@ private fun ItineraryPane(
 
         itemsIndexed(bundle.schedule, key = { _, item -> item.spot.id }) { idx, item ->
             val assignedCrew = bundle.crew.filter { it.assignedSpotId == item.spot.id }
+            val checkedInHere = bundle.myCrewEntry?.isCheckedInAt(item.spot.id) == true
             ViewingSpotGuidebookCard(
                 index = idx,
                 item = item,
@@ -545,6 +547,8 @@ private fun ItineraryPane(
                 selected = item.spot.id == selectedSpotId,
                 assignedCrew = assignedCrew,
                 canModify = !bundle.isFinished,
+                checkedInHere = checkedInHere,
+                checkInEnabled = !isBusy,
                 onSelect = { onSelectSpot(if (selectedSpotId == item.spot.id) null else item.spot.id) },
                 onNavigateMaps = {
                     MapsNavigationHelper.openInMaps(
@@ -554,7 +558,7 @@ private fun ItineraryPane(
                         label = item.spot.name
                     )
                 },
-                onCheckInHere = { onCheckInSpot(item.spot.id, item.spot.name) },
+                onCheckInHere = { onCheckInSpot(item.spot.id, item.spot.name, checkedInHere) },
                 onRemove = { onRemoveSpot(item.spot.id) }
             )
         }
@@ -760,6 +764,8 @@ private fun ViewingSpotGuidebookCard(
     selected: Boolean,
     assignedCrew: List<CrewMember>,
     canModify: Boolean,
+    checkedInHere: Boolean,
+    checkInEnabled: Boolean,
     onSelect: () -> Unit,
     onNavigateMaps: () -> Unit,
     onCheckInHere: () -> Unit,
@@ -919,6 +925,7 @@ private fun ViewingSpotGuidebookCard(
 
                 OutlinedButton(
                     onClick = onCheckInHere,
+                    enabled = checkInEnabled,
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
@@ -926,9 +933,14 @@ private fun ViewingSpotGuidebookCard(
                         .height(44.dp)
                         .testTag("check_in_spot_${item.spot.id}")
                 ) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("I'm Here", style = MaterialTheme.typography.labelLarge)
+                    if (!checkedInHere) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        if (checkedInHere) "Undo check-in" else "I'm Here",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
 
                 if (canModify) {
@@ -1077,12 +1089,27 @@ private fun FullMapTabPane(
 @Composable
 private fun CrewAndSplitsPane(
     bundle: RaceDayBundle,
+    isBusy: Boolean,
+    onRotateCrewCode: () -> Unit,
+    onRemoveCrewMember: (String) -> Unit,
     onOpenSplitSheet: () -> Unit,
     onDeleteSplit: (String) -> Unit,
     onUpdateMyCrew: (spotId: String, status: CrewStatus, note: String) -> Unit
 ) {
     val context = LocalContext.current
     val myCrew = bundle.myCrewEntry
+    val crew = bundle.crew.filter { it.id in bundle.plan.memberUids } +
+        bundle.plan.memberUids.filter { uid -> bundle.crew.none { it.id == uid } }
+            .map { uid ->
+                val owner = uid == bundle.plan.ownerId
+                CrewMember(
+                    id = uid,
+                    displayName = if (owner) "Organizer" else "Crew member",
+                    role = if (owner) CrewRole.ORGANIZER.name else CrewRole.SUPPORTER.name
+                )
+            }
+    var confirmRotate by remember(bundle.plan.id) { mutableStateOf(false) }
+    var memberToRemove by remember(bundle.plan.id) { mutableStateOf<CrewMember?>(null) }
     var selectedStatus by remember(myCrew?.status) {
         mutableStateOf(myCrew?.parsedStatus() ?: CrewStatus.PLANNING)
     }
@@ -1130,6 +1157,7 @@ private fun CrewAndSplitsPane(
                                         bundle.plan.shareCode
                                     )
                                 },
+                                enabled = !isBusy,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("copy_share_code_button")
                             ) {
@@ -1142,6 +1170,7 @@ private fun CrewAndSplitsPane(
                                     val body = RaceFormatters.buildShareableItineraryText(bundle.plan, bundle.schedule)
                                     MapsNavigationHelper.shareItineraryText(context, "Milepost: ${bundle.plan.raceName}", body)
                                 },
+                                enabled = !isBusy,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("share_plan_button")
                             ) {
@@ -1156,6 +1185,11 @@ private fun CrewAndSplitsPane(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                    if (bundle.isOrganizer && !bundle.isFinished) {
+                        OutlinedButton(onClick = { confirmRotate = true }, enabled = !isBusy) {
+                            Text("Replace crew code")
+                        }
+                    }
                 }
             }
         }
@@ -1234,9 +1268,9 @@ private fun CrewAndSplitsPane(
 
         // Active Crew Roster
         item {
-            EditorialSectionKicker("Cheer Crew (${bundle.crew.size})")
+            EditorialSectionKicker("Cheer Crew (${crew.size})")
         }
-        itemsIndexed(bundle.crew, key = { _, m -> m.id }) { _, member ->
+        itemsIndexed(crew, key = { _, m -> m.id }) { _, member ->
             val spotName = bundle.schedule.firstOrNull { it.spot.id == member.assignedSpotId }?.spot?.name
                 ?: "Unassigned station"
             Surface(
@@ -1268,16 +1302,23 @@ private fun CrewAndSplitsPane(
                             )
                         }
                     }
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Text(
-                            text = member.parsedStatus().label,
-                            style = MilepostTextStyles.TelemetrySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = member.parsedStatus().label,
+                                style = MilepostTextStyles.TelemetrySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (bundle.isOrganizer && member.id != bundle.plan.ownerId) {
+                            TextButton(onClick = { memberToRemove = member }, enabled = !isBusy) {
+                                Text("Remove")
+                            }
+                        }
                     }
                 }
             }
@@ -1348,7 +1389,8 @@ private fun CrewAndSplitsPane(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Avg ${RaceFormatters.formatPace(splitPace, bundle.plan.useMiles)} · Logged by ${split.recordedByName}",
+                                text = "Avg ${RaceFormatters.formatPace(splitPace, bundle.plan.useMiles)} · " +
+                                    "Logged by ${split.verifiedAuthorName.ifBlank { "Unverified crew member" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1369,5 +1411,41 @@ private fun CrewAndSplitsPane(
                 }
             }
         }
+    }
+
+    if (confirmRotate) {
+        AlertDialog(
+            onDismissRequest = { confirmRotate = false },
+            title = { Text("Replace crew code?") },
+            text = { Text("Anyone who still needs to join will need the new code. Current crew members keep access.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRotate = false
+                        onRotateCrewCode()
+                    },
+                    enabled = !isBusy
+                ) { Text("Replace code") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRotate = false }) { Text("Cancel") } }
+        )
+    }
+
+    memberToRemove?.let { member ->
+        AlertDialog(
+            onDismissRequest = { memberToRemove = null },
+            title = { Text("Remove ${member.displayName}?") },
+            text = { Text("This account will lose access to the plan and will not be able to rejoin with a crew code. Its split history will stay in the plan.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        memberToRemove = null
+                        onRemoveCrewMember(member.id)
+                    },
+                    enabled = !isBusy
+                ) { Text("Remove member") }
+            },
+            dismissButton = { TextButton(onClick = { memberToRemove = null }) { Text("Cancel") } }
+        )
     }
 }

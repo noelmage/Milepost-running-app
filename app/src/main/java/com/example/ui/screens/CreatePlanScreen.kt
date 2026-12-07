@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +91,7 @@ fun CreatePlanScreen(
     val state by viewModel.builderState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showMyMapsDialog by remember { mutableStateOf(false) }
+    var showRaceDatePicker by remember { mutableStateOf(false) }
 
     val gpxPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -319,6 +323,22 @@ fun CreatePlanScreen(
                                         .testTag("runner_bib_input")
                                 )
                             }
+
+                            OutlinedButton(
+                                onClick = { showRaceDatePicker = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val label = if (state.raceDateUtcMillis == null) {
+                                    "Choose race date"
+                                } else {
+                                    "Race date · ${RaceFormatters.formatRaceDate(state.waveStartEpochMillis())}"
+                                }
+                                Text(label)
+                            }
+                            Text(
+                                "The plan and results are removed 30 days after the race.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
 
                             // Wave Start Time stepper
                             Surface(
@@ -647,6 +667,27 @@ fun CreatePlanScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showRaceDatePicker) {
+        val picker = rememberDatePickerState(initialSelectedDateMillis = state.raceDateUtcMillis)
+        DatePickerDialog(
+            onDismissRequest = { showRaceDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    enabled = picker.selectedDateMillis != null,
+                    onClick = {
+                        picker.selectedDateMillis?.let(viewModel::updateRaceDate)
+                        showRaceDatePicker = false
+                    }
+                ) { Text("Set date") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRaceDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = picker)
         }
     }
 

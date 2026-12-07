@@ -4,11 +4,10 @@ import android.net.Uri
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.zip.ZipInputStream
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -19,7 +18,6 @@ import kotlin.math.roundToInt
  */
 object RouteImportEngine {
 
-    private const val MAX_IMPORT_BYTES = 5 * 1024 * 1024 // 5 MB safety limit
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 12_000
     private val MAP_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{10,80}$")
@@ -49,7 +47,7 @@ object RouteImportEngine {
         return mid.takeIf { MAP_ID_REGEX.matches(it) }
     }
 
-    fun fetchGoogleMyMaps(rawUrl: String): Result<ParsedGpxCourse> {
+    fun fetchGoogleMyMaps(rawUrl: String, cacheDirectory: File): Result<ParsedGpxCourse> {
         val mapId = extractGoogleMyMapsId(rawUrl)
             ?: return Result.failure(
                 IllegalArgumentException(
@@ -104,7 +102,7 @@ object RouteImportEngine {
                     val bytes = readBoundedBytes(conn.inputStream, MAX_IMPORT_BYTES)
                         ?: return Result.failure(IllegalArgumentException("Map file exceeds the 5 MB safety limit."))
 
-                    return parseBytes(bytes, fallbackName = "Google My Maps Course")
+                    return parseBytes(bytes, cacheDirectory, fallbackName = "Google My Maps Course")
                 } finally {
                     conn.disconnect()
                 }
@@ -117,21 +115,24 @@ object RouteImportEngine {
         }
     }
 
-    fun parseStream(inputStream: InputStream, fallbackName: String = "Imported Route"): Result<ParsedGpxCourse> {
+    fun parseStream(
+        inputStream: InputStream,
+        cacheDirectory: File,
+        fallbackName: String = "Imported Route"
+    ): Result<ParsedGpxCourse> {
         val bytes = readBoundedBytes(inputStream, MAX_IMPORT_BYTES)
             ?: return Result.failure(IllegalArgumentException("Route file exceeds the 5 MB size limit."))
-        return parseBytes(bytes, fallbackName)
+        return parseBytes(bytes, cacheDirectory, fallbackName)
     }
 
-    private fun parseBytes(rawBytes: ByteArray, fallbackName: String): Result<ParsedGpxCourse> {
+    private fun parseBytes(rawBytes: ByteArray, cacheDirectory: File, fallbackName: String): Result<ParsedGpxCourse> {
         if (rawBytes.size < 16) {
             return Result.failure(IllegalArgumentException("Selected route file appears to be empty."))
         }
 
         // Detect ZIP / KMZ header ("PK\x03\x04")
         val xmlBytes = if (rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte()) {
-            extractKmlFromKmz(rawBytes)
-                ?: return Result.failure(IllegalArgumentException("KMZ archive did not contain a readable KML map."))
+            readKmlFromKmz(rawBytes, cacheDirectory).getOrElse { return Result.failure(it) }
         } else {
             rawBytes
         }
@@ -156,22 +157,6 @@ object RouteImportEngine {
                 }
             }
         }
-    }
-
-    private fun extractKmlFromKmz(zipBytes: ByteArray): ByteArray? {
-        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
-            var entry = zis.nextEntry
-            var entriesChecked = 0
-            while (entry != null && entriesChecked < 50) {
-                entriesChecked++
-                val name = entry.name.lowercase()
-                if (!entry.isDirectory && name.endsWith(".kml")) {
-                    return readBoundedBytes(zis, MAX_IMPORT_BYTES)
-                }
-                entry = zis.nextEntry
-            }
-        }
-        return null
     }
 
     private data class KmlTrack(
@@ -503,20 +488,6 @@ object RouteImportEngine {
             h == "maps.google.com" ||
             h.endsWith(".googleusercontent.com") ||
             h.endsWith(".gstatic.com")
-    }
-
-    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
-        val buffer = ByteArrayOutputStream()
-        val chunk = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val read = stream.read(chunk)
-            if (read == -1) break
-            total += read
-            if (total > maxBytes) return null
-            buffer.write(chunk, 0, read)
-        }
-        return buffer.toByteArray()
     }
 
     private fun stripSimpleTags(input: String): String =

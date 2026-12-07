@@ -2,7 +2,6 @@ package com.example.viewmodel
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MilepostRepository
@@ -32,7 +31,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Calendar
+import java.util.TimeZone
 import kotlin.math.roundToInt
 
 data class PlanBuilderState(
@@ -45,6 +46,7 @@ data class PlanBuilderState(
     val raceName: String = PresetMarathonCourses.rocketCity.name,
     val runnerName: String = "",
     val runnerBib: String = "",
+    val raceDateUtcMillis: Long? = null,
     val waveHour: Int = 9,
     val waveMinute: Int = 0,
     val targetPaceSecPerKm: Int = 310, // ~8:19 /mi (3:38 marathon)
@@ -83,6 +85,11 @@ data class PlanBuilderState(
 
     fun waveStartEpochMillis(): Long {
         val cal = Calendar.getInstance().apply {
+            raceDateUtcMillis?.let { dateMillis ->
+                val date = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+                date.timeInMillis = dateMillis
+                set(date.get(Calendar.YEAR), date.get(Calendar.MONTH), date.get(Calendar.DAY_OF_MONTH))
+            }
             set(Calendar.HOUR_OF_DAY, waveHour)
             set(Calendar.MINUTE, waveMinute)
             set(Calendar.SECOND, 0)
@@ -94,14 +101,14 @@ data class PlanBuilderState(
 
 class PlansHubViewModel(
     private val repository: MilepostRepository,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val cacheDirectory: File
 ) : ViewModel() {
 
     val plansState: StateFlow<UiState<List<CheerPlan>>> = repository.observeMyPlans(currentUserId)
         .map<List<CheerPlan>, UiState<List<CheerPlan>>> { UiState.Success(it) }
         .catch { error ->
             val root = unwrapFirestoreError(error) ?: throw error
-            Log.w(TAG, "Failed to observe plans", root)
             emit(UiState.Error(root.message ?: "Unable to load your cheer plans."))
         }
         .stateIn(
@@ -137,10 +144,14 @@ class PlansHubViewModel(
     fun importGpxUri(contentResolver: ContentResolver, uri: Uri, displayName: String) {
         viewModelScope.launch {
             _builderState.update { it.copy(isParsingGpx = true, gpxError = null) }
-            val result = withContext(Dispatchers.Default) {
+            val result = withContext(Dispatchers.IO) {
                 try {
                     contentResolver.openInputStream(uri)?.use { stream ->
-                        RouteImportEngine.parseStream(stream, fallbackName = displayName.substringBeforeLast("."))
+                        RouteImportEngine.parseStream(
+                            stream,
+                            cacheDirectory,
+                            fallbackName = displayName.substringBeforeLast(".")
+                        )
                     } ?: Result.failure(IllegalArgumentException("Unable to read selected route file."))
                 } catch (e: Exception) {
                     Result.failure(e)
@@ -177,7 +188,7 @@ class PlansHubViewModel(
         viewModelScope.launch {
             _builderState.update { it.copy(isParsingGpx = true, gpxError = null) }
             val result = withContext(Dispatchers.IO) {
-                RouteImportEngine.fetchGoogleMyMaps(rawUrl)
+                RouteImportEngine.fetchGoogleMyMaps(rawUrl, cacheDirectory)
             }
             result.fold(
                 onSuccess = { parsed ->
@@ -228,6 +239,10 @@ class PlansHubViewModel(
         }
     }
 
+    fun updateRaceDate(utcMillis: Long) {
+        _builderState.update { it.copy(raceDateUtcMillis = utcMillis, saveError = null) }
+    }
+
     fun updateTargetPaceSecPerKm(secPerKm: Int) {
         _builderState.update { state ->
             recomputePreview(state.copy(targetPaceSecPerKm = secPerKm.coerceIn(180, 600)))
@@ -264,6 +279,10 @@ class PlansHubViewModel(
         }
         if (current.runnerName.trim().isEmpty()) {
             _builderState.update { it.copy(saveError = "Please enter your runner's name.") }
+            return
+        }
+        if (current.raceDateUtcMillis == null) {
+            _builderState.update { it.copy(saveError = "Please choose the race date.") }
             return
         }
         viewModelScope.launch {
@@ -357,9 +376,5 @@ class PlansHubViewModel(
             val s = paceUnit % 60
             "$finishLabel ($m:${s.toString().padStart(2, '0')})" to secPerKm
         }
-    }
-
-    private companion object {
-        const val TAG = "PlansHubVM"
     }
 }

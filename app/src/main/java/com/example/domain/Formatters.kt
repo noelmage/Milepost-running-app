@@ -1,5 +1,6 @@
 package com.example.domain
 
+import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -12,6 +13,9 @@ object RaceFormatters {
     private val dateTimeFormat = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault())
 
     fun formatClockTime(epochMillis: Long): String = timeFormat.format(Date(epochMillis))
+
+    fun formatRaceDate(epochMillis: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM)
+        .format(Date(epochMillis))
 
     fun formatDateTime(epochMillis: Long): String = dateTimeFormat.format(Date(epochMillis))
 

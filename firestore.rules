@@ -77,13 +77,6 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isValidShareCodeDoc(data) {
-      return isValidId(data.planId) &&
-        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
-        data.raceName is string && data.raceName.size() >= 1 && data.raceName.size() <= 100 &&
-        data.createdAt is timestamp && data.createdAt <= request.time;
-    }
-
     function isValidViewingSpot(data) {
       return data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 50 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
@@ -99,15 +92,6 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isValidSplitCheckIn(data) {
-      return data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 100 &&
-        data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 43200 &&
-        data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
-        data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 60 &&
-        data.note is string && data.note.size() <= 160 &&
-        data.createdAt is timestamp && data.createdAt <= request.time;
-    }
-
     function isValidCrewMember(data) {
       return data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
         data.role in ['ORGANIZER', 'SUPPORTER'] &&
@@ -120,22 +104,8 @@ service cloud.firestore {
 
     // --- Collection: shareCodes/{code} ---
     match /shareCodes/{code} {
-      allow get: if isSignedIn() && isValidShareCode(code);
-      allow list: if false;
-
-      allow create: if isSignedIn() &&
-        isValidShareCode(code) &&
-        isValidShareCodeDoc(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().keys().hasAll(['planId', 'ownerId', 'raceName', 'createdAt']) &&
-        incoming().keys().hasOnly(['planId', 'ownerId', 'raceName', 'createdAt']) &&
-        existsAfter(/databases/$(database)/documents/cheerPlans/$(incoming().planId));
-
-      allow update: if false;
-
-      allow delete: if isSignedIn() &&
-        isValidShareCode(code) &&
-        existing().ownerId == request.auth.uid;
+      // Invitation issuance, lookup, and revocation are handled by the backend.
+      allow read, write: if false;
     }
 
     // --- Collection: cheerPlans/{planId} ---
@@ -147,26 +117,7 @@ service cloud.firestore {
       allow list: if isSignedIn() &&
         request.auth.uid in existing().memberUids;
 
-      allow create: if isSignedIn() &&
-        isValidId(planId) &&
-        isValidCheerPlan(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().memberUids.size() == 1 &&
-        request.auth.uid in incoming().memberUids &&
-        incoming().keys().hasAll([
-          'ownerId', 'memberUids', 'shareCode', 'raceName', 'courseSource',
-          'presetCourseId', 'totalDistanceKm', 'runnerName', 'runnerBib',
-          'waveStartEpochMillis', 'targetPaceSecPerKm', 'travelMode',
-          'trafficLevel', 'arrivalBufferMinutes', 'useMiles', 'raceStatus',
-          'createdAt', 'updatedAt'
-        ]) &&
-        incoming().keys().hasOnly([
-          'ownerId', 'memberUids', 'shareCode', 'raceName', 'courseSource',
-          'presetCourseId', 'totalDistanceKm', 'runnerName', 'runnerBib',
-          'waveStartEpochMillis', 'targetPaceSecPerKm', 'travelMode',
-          'trafficLevel', 'arrivalBufferMinutes', 'useMiles', 'raceStatus',
-          'routePoints', 'createdAt', 'updatedAt'
-        ]);
+      allow create: if false;
 
       allow update: if isSignedIn() &&
         isValidId(planId) &&
@@ -197,30 +148,16 @@ service cloud.firestore {
               'arrivalBufferMinutes', 'updatedAt'
             ])
           ) ||
-          // Action 3: New supporter joins via verified share code
-          (
-            !(request.auth.uid in existing().memberUids) &&
-            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-            incoming().memberUids.hasAll(existing().memberUids) &&
-            request.auth.uid in incoming().memberUids &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
-            exists(/databases/$(database)/documents/shareCodes/$(existing().shareCode)) &&
-            get(/databases/$(database)/documents/shareCodes/$(existing().shareCode)).data.planId == planId
-          ) ||
-          // Action 4: Non-owner supporter leaves the cheer crew
+          // Action 3: Non-owner supporter leaves the cheer crew
           (
             request.auth.uid in existing().memberUids &&
             request.auth.uid != existing().ownerId &&
-            !(request.auth.uid in incoming().memberUids) &&
-            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
-            existing().memberUids.hasAll(incoming().memberUids) &&
+            incoming().memberUids == existing().memberUids.removeAll([request.auth.uid]) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
           )
         );
 
-      allow delete: if isSignedIn() &&
-        isValidId(planId) &&
-        request.auth.uid == existing().ownerId;
+      allow delete: if false;
 
       // --- Subcollection: spots/{spotId} ---
       match /spots/{spotId} {
@@ -269,23 +206,8 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(planId) && isValidId(splitId) && isPlanMember(planId);
         allow list: if isSignedIn() && isValidId(planId) && isPlanMember(planId);
 
-        allow create: if isSignedIn() &&
-          isValidId(planId) &&
-          isValidId(splitId) &&
-          isValidSplitCheckIn(incoming()) &&
-          incoming().recordedByUid == request.auth.uid &&
-          incoming().keys().hasAll([
-            'distanceKm', 'elapsedSeconds', 'recordedByUid',
-            'recordedByName', 'note', 'createdAt'
-          ]) &&
-          incoming().keys().hasOnly([
-            'distanceKm', 'elapsedSeconds', 'recordedByUid',
-            'recordedByName', 'note', 'createdAt'
-          ]) &&
-          isPlanMember(planId) &&
-          isPlanActive(planId);
-
-        allow update: if false;
+        // The callable function binds the author identity before creating a split.
+        allow create, update: if false;
 
         allow delete: if isSignedIn() &&
           isValidId(planId) &&
@@ -330,7 +252,9 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
           isValidId(planId) &&
           isValidId(memberUid) &&
-          (request.auth.uid == memberUid || isPlanOwner(planId));
+          request.auth.uid == memberUid &&
+          existsAfter(/databases/$(database)/documents/cheerPlans/$(planId)) &&
+          !(memberUid in getAfter(/databases/$(database)/documents/cheerPlans/$(planId)).data.memberUids);
       }
     }
   }

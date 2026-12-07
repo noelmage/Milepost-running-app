@@ -194,7 +194,7 @@ data class SplitCheckIn(
     val distanceKm: Double = 0.0,
     val elapsedSeconds: Int = 0,
     val recordedByUid: String = "",
-    val recordedByName: String = "",
+    val verifiedAuthorName: String = "",
     val note: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
@@ -213,6 +213,7 @@ data class CrewMember(
 ) {
     fun parsedRole(): CrewRole = CrewRole.fromWire(role)
     fun parsedStatus(): CrewStatus = CrewStatus.fromWire(status)
+    fun isCheckedInAt(spotId: String): Boolean = assignedSpotId == spotId && status == CrewStatus.AT_SPOT.name
 }
 
 data class ComputedSpotSchedule(

@@ -46,6 +46,10 @@
           "type": "integer",
           "description": "Scheduled or actual race start timestamp in epoch milliseconds."
         },
+        "raceDateEpochMillis": {
+          "type": "integer",
+          "description": "Scheduled race start recorded at creation for the 30-day retention period."
+        },
         "targetPaceSecPerKm": {
           "type": "integer",
           "description": "Target average runner pace in seconds per kilometer."
@@ -224,7 +228,11 @@
         },
         "recordedByName": {
           "type": "string",
-          "description": "Display name of the crew member who logged the split."
+          "description": "Display name kept for older app versions. Historical values may be unverified."
+        },
+        "verifiedAuthorName": {
+          "type": "string",
+          "description": "Server-selected Google profile name of the authenticated author. Absent on historical splits."
         },
         "note": {
           "type": "string",

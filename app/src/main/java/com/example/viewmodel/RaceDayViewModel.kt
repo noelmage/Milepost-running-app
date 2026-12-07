@@ -1,6 +1,5 @@
 package com.example.viewmodel
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MilepostRepository
@@ -121,7 +120,6 @@ class RaceDayViewModel(
     }
         .catch { error ->
             val root = unwrapFirestoreError(error) ?: throw error
-            Log.w(TAG, "Error observing live race plan $planId", root)
             emit(UiState.Error(root.message ?: "Failed to sync live race plan."))
         }
         .stateIn(
@@ -319,24 +317,74 @@ class RaceDayViewModel(
         }
     }
 
+    fun rotateCrewCode() = manageCrew("Crew code replaced.", "Could not replace the crew code.") {
+        repository.rotateCrewCode(planId)
+    }
+
+    fun removeCrewMember(memberUid: String) = manageCrew("Crew member removed.", "Could not remove the crew member.") {
+        repository.removeCrewMember(planId, memberUid)
+    }
+
+    private fun manageCrew(successMessage: String, errorMessage: String, operation: suspend () -> Result<Unit>) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (!current.isOrganizer || _isBusy.value) return
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val result = operation()
+                _snackbarMessage.value = result.fold(
+                    onSuccess = { successMessage },
+                    onFailure = { it.message ?: errorMessage }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun checkInToSpot(spotId: String, spotName: String, status: CrewStatus, note: String) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
-            val res = repository.updateMyCrewStatus(
-                planId = planId,
-                assignedSpotId = spotId,
-                status = status,
-                statusNote = note,
-                isOrganizer = current.isOrganizer
-            )
-            res.fold(
-                onSuccess = {
-                    val label = if (spotName.isNotBlank()) " at $spotName" else ""
-                    _snackbarMessage.value = "Status updated: ${status.label}$label"
-                },
-                onFailure = { _snackbarMessage.value = it.message ?: "Could not update your status." }
-            )
+            saveCrewStatus(spotId, spotName, status, note, current.isOrganizer)
         }
+    }
+
+    fun toggleItineraryCheckIn(spotId: String, spotName: String, undo: Boolean) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value) return
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                if (undo) {
+                    _snackbarMessage.value = repository.undoSpotCheckIn(planId, spotId).fold(
+                        onSuccess = { undone ->
+                            if (undone) "Check-in undone." else "Your check-in has already changed."
+                        },
+                        onFailure = { it.message ?: "Could not undo your check-in." }
+                    )
+                } else {
+                    saveCrewStatus(spotId, spotName, CrewStatus.AT_SPOT, "Ready at $spotName!", current.isOrganizer)
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun saveCrewStatus(
+        spotId: String,
+        spotName: String,
+        status: CrewStatus,
+        note: String,
+        isOrganizer: Boolean
+    ) {
+        _snackbarMessage.value = repository.updateMyCrewStatus(planId, spotId, status, note, isOrganizer).fold(
+            onSuccess = {
+                val label = if (spotName.isNotBlank()) " at $spotName" else ""
+                "Status updated: ${status.label}$label"
+            },
+            onFailure = { it.message ?: "Could not update your status." }
+        )
     }
 
     fun clearSnackbar() {
@@ -359,9 +407,5 @@ class RaceDayViewModel(
                 priorityScore = 1.15
             )
         }
-    }
-
-    private companion object {
-        const val TAG = "RaceDayVM"
     }
 }

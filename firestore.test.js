@@ -94,190 +94,123 @@ test("Unauthenticated users cannot read or write any Milepost collection", async
   );
 });
 
-test("Organizer creates plan + shareCode atomically, lists own plans, and adds spots + organizer crew", async () => {
+test("Only the backend can create plans and invitations", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const planRef = aliceDb.collection("cheerPlans").doc("plan_1");
-  const codeRef = aliceDb.collection("shareCodes").doc("BOS42A");
-  const now = new Date(Date.now() - 5000);
+  await assertFails(aliceDb.doc("cheerPlans/plan_1").set(validPlanPayload(ALICE_UID)));
+  await assertFails(aliceDb.doc("shareCodes/BOS42A").set({
+    planId: "plan_1", ownerId: ALICE_UID, raceName: "Boston Marathon", createdAt: new Date(),
+  }));
 
-  const batch = aliceDb.batch();
-  batch.set(planRef, validPlanPayload(ALICE_UID, "BOS42A"));
-  batch.set(codeRef, {
-    planId: "plan_1",
-    ownerId: ALICE_UID,
-    raceName: "Boston Marathon",
-    createdAt: now,
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await adminDb.doc("cheerPlans/plan_1").set(validPlanPayload(ALICE_UID));
+    await adminDb.doc("shareCodes/BOS42A").set({
+      planId: "plan_1", ownerId: ALICE_UID, raceName: "Boston Marathon", createdAt: new Date(),
+    });
   });
-  await assertSucceeds(batch.commit());
-
-  // Filtered memberUids query matches Kotlin repository
   await assertSucceeds(
     aliceDb.collection("cheerPlans").where("memberUids", "array-contains", ALICE_UID).get()
   );
-
-  // Unfiltered queries must be rejected
   await assertFails(aliceDb.collection("cheerPlans").get());
   await assertFails(aliceDb.collection("shareCodes").get());
-
-  // Organizer creates a spot and organizer crew profile
-  await assertSucceeds(planRef.collection("spots").doc("spot_1").set(validSpotPayload()));
-  await assertSucceeds(
-    planRef.collection("crew").doc(ALICE_UID).set({
-      displayName: "Alice",
-      role: "ORGANIZER",
-      assignedSpotId: "spot_1",
-      status: "AT_SPOT",
-      statusNote: "Holding signs near mile 12",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
+  await assertFails(aliceDb.doc("shareCodes/BOS42A").get());
+  await assertSucceeds(aliceDb.doc("cheerPlans/plan_1/spots/spot_1").set(validSpotPayload()));
+  await assertFails(aliceDb.doc("shareCodes/BOS42A").delete());
+  await assertFails(aliceDb.doc("cheerPlans/plan_1").delete());
+  await assertFails(aliceDb.doc("retiredPlanIds/plan_1").set({ pending: false }));
 });
 
-test("Rejects shadow fields, @DocumentId id key, future timestamps, and invalid enums", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+test("Only server-issued membership grants access and leaving removes just the caller", async () => {
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const plan = bobDb.doc("cheerPlans/plan_1");
+  const spots = plan.collection("spots");
+  const now = new Date(Date.now() - 5000);
 
-  // Reject extra @DocumentId `id` field
-  await assertFails(
-    aliceDb
-      .collection("cheerPlans")
-      .doc("plan_bad_id")
-      .set(validPlanPayload(ALICE_UID, "NYC26B", { id: "plan_bad_id" }))
-  );
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await adminDb.doc(plan.path).set(validPlanPayload(ALICE_UID));
+    await adminDb.doc("shareCodes/BOS42A").set({
+      planId: plan.id, ownerId: ALICE_UID, raceName: "Boston Marathon", createdAt: now,
+    });
+    await adminDb.doc(`${spots.path}/spot_1`).set(validSpotPayload());
+  });
+  await assertFails(bobDb.doc("shareCodes/BOS42A").get());
+  await assertFails(plan.get());
+  await assertFails(spots.get());
+  await assertFails(plan.update({ memberUids: [ALICE_UID, BOB_UID], updatedAt: now }));
 
-  // Reject future timestamp
-  await assertFails(
-    aliceDb
-      .collection("cheerPlans")
-      .doc("plan_future")
-      .set(validPlanPayload(ALICE_UID, "NYC26C", { createdAt: new Date(Date.now() + 60000) }))
-  );
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(plan.path).update({ memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID] });
+  });
+  await assertSucceeds(plan.get());
+  await assertSucceeds(spots.get());
 
-  // Reject invalid trafficLevel enum
-  await assertFails(
-    aliceDb
-      .collection("cheerPlans")
-      .doc("plan_bad_enum")
-      .set(validPlanPayload(ALICE_UID, "NYC26D", { trafficLevel: "GRIDLOCK" }))
-  );
+  const crewRef = plan.collection("crew").doc(BOB_UID);
+  const member = {
+    displayName: "Bob", assignedSpotId: "spot_1", status: "EN_ROUTE",
+    statusNote: "", createdAt: now, updatedAt: now,
+  };
+  await assertFails(crewRef.set({ ...member, role: "ORGANIZER" }));
+  await assertSucceeds(crewRef.set({ ...member, role: "SUPPORTER" }));
+  await assertSucceeds(crewRef.update({ status: "AT_SPOT", statusNote: "Ready at the viewing spot" }));
+  await assertFails(crewRef.delete());
+  const ownerDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const undoCheckIn = { status: "PLANNING", assignedSpotId: "", statusNote: "" };
+  await assertFails(ownerDb.doc(crewRef.path).update(undoCheckIn));
+  await assertSucceeds(crewRef.update(undoCheckIn));
+  await assertFails(ownerDb.doc(crewRef.path).delete());
+  await assertFails(bobDb.doc("cheerPlans/plan_1/removedCrew/" + BOB_UID).get());
+  await assertFails(bobDb.doc("cheerPlans/plan_1/retiredInviteCodes/BOS42A").set({}));
+  await assertFails(plan.update({ memberUids: [ALICE_UID, ALICE_UID], updatedAt: now }));
+  const leave = bobDb.batch();
+  leave.delete(crewRef);
+  leave.update(plan, { memberUids: [ALICE_UID, CHARLIE_UID], updatedAt: now });
+  await assertSucceeds(leave.commit());
+  await assertFails(spots.get());
 });
 
-test("Friend joins via share code, logs split check-in, cannot escalate role, and loses access after leaving", async () => {
+test("Split creation is server-only and the author and organizer retain undo access", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const now = new Date(Date.now() - 5000);
-
-  // Alice sets up plan + share code + spot
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("cheerPlans").doc("plan_1"), validPlanPayload(ALICE_UID, "CHI99K"));
-  batch.set(aliceDb.collection("shareCodes").doc("CHI99K"), {
-    planId: "plan_1",
-    ownerId: ALICE_UID,
-    raceName: "Chicago Marathon",
-    createdAt: now,
+  const splitPath = "cheerPlans/plan_1/splits/split_1";
+  const secondPath = "cheerPlans/plan_1/splits/split_2";
+  const split = {
+    distanceKm: 10.0, elapsedSeconds: 3045, recordedByUid: BOB_UID,
+    recordedByName: "Bob", note: "", createdAt: new Date(Date.now() - 5000),
+  };
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await adminDb.doc("cheerPlans/plan_1").set(validPlanPayload(ALICE_UID, "BOS42A", {
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+    }));
   });
-  await assertSucceeds(batch.commit());
-  await assertSucceeds(
-    aliceDb.collection("cheerPlans").doc("plan_1").collection("spots").doc("spot_1").set(validSpotPayload())
-  );
-
-  // Before joining, Bob & Charlie cannot read plan or spots
-  await assertFails(bobDb.collection("cheerPlans").doc("plan_1").get());
-  await assertFails(bobDb.collection("cheerPlans").doc("plan_1").collection("spots").get());
-  await assertFails(charlieDb.collection("cheerPlans").doc("plan_1").get());
-
-  // Bob looks up exact share code
-  await assertSucceeds(bobDb.collection("shareCodes").doc("CHI99K").get());
-
-  // Bob joins plan by appending only himself to memberUids
-  await assertSucceeds(
-    bobDb.collection("cheerPlans").doc("plan_1").update({
-      memberUids: [ALICE_UID, BOB_UID],
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Now Bob can read plan and list spots
-  await assertSucceeds(bobDb.collection("cheerPlans").doc("plan_1").get());
-  await assertSucceeds(bobDb.collection("cheerPlans").doc("plan_1").collection("spots").get());
-
-  // Bob CANNOT self-assign ORGANIZER role
-  await assertFails(
-    bobDb.collection("cheerPlans").doc("plan_1").collection("crew").doc(BOB_UID).set({
-      displayName: "Bob",
-      role: "ORGANIZER",
-      assignedSpotId: "spot_1",
-      status: "EN_ROUTE",
-      statusNote: "",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Bob CAN create SUPPORTER crew doc and log a split check-in
-  await assertSucceeds(
-    bobDb.collection("cheerPlans").doc("plan_1").collection("crew").doc(BOB_UID).set({
-      displayName: "Bob",
-      role: "SUPPORTER",
-      assignedSpotId: "spot_1",
-      status: "EN_ROUTE",
-      statusNote: "On the Red Line now",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-  await assertSucceeds(
-    bobDb.collection("cheerPlans").doc("plan_1").collection("splits").doc("split_1").set({
-      distanceKm: 10.0,
-      elapsedSeconds: 3045,
-      recordedByUid: BOB_UID,
-      recordedByName: "Bob",
-      note: "Looking fresh at 10K!",
-      createdAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Bob leaves the plan and immediately loses read access
-  await assertSucceeds(
-    bobDb.collection("cheerPlans").doc("plan_1").update({
-      memberUids: [ALICE_UID],
-      updatedAt: new Date(Date.now() - 200),
-    })
-  );
-  await assertFails(bobDb.collection("cheerPlans").doc("plan_1").collection("spots").get());
+  await assertFails(bobDb.doc(splitPath).set(split));
+  await assertFails(bobDb.doc(splitPath).set({ ...split, verifiedAuthorName: "Bob" }));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await adminDb.doc(splitPath).set({ ...split, verifiedAuthorName: "Bob" });
+    await adminDb.doc(secondPath).set({ ...split, verifiedAuthorName: "Bob" });
+  });
+  await assertSucceeds(bobDb.doc(splitPath).get());
+  await assertFails(bobDb.doc(splitPath).update({ verifiedAuthorName: "Other name" }));
+  await assertFails(charlieDb.doc(splitPath).delete());
+  await assertSucceeds(bobDb.doc(splitPath).delete());
+  await assertSucceeds(aliceDb.doc(secondPath).delete());
 });
 
-test("Terminal state locking prevents edits once raceStatus is FINISHED", async () => {
+test("Finished plans cannot be reopened or get new spots", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const planRef = aliceDb.collection("cheerPlans").doc("plan_done");
+  const plan = aliceDb.doc("cheerPlans/plan_done");
   const now = new Date(Date.now() - 5000);
-
-  await assertSucceeds(planRef.set(validPlanPayload(ALICE_UID, "LDN88M", { raceStatus: "LIVE" })));
-
-  // Transition to FINISHED succeeds
-  await assertSucceeds(
-    planRef.update({
-      raceStatus: "FINISHED",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Subsequent edits to FINISHED plan or adding spots/splits fail
-  await assertFails(
-    planRef.update({
-      raceStatus: "LIVE",
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-  await assertFails(
-    planRef.collection("splits").doc("late_split").set({
-      distanceKm: 42.195,
-      elapsedSeconds: 12600,
-      recordedByUid: ALICE_UID,
-      recordedByName: "Alice",
-      note: "Late split",
-      createdAt: now,
-    })
-  );
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(plan.path).set(validPlanPayload(ALICE_UID, "LDN88M", { raceStatus: "LIVE" }));
+  });
+  await assertFails(plan.update({ trafficLevel: "GRIDLOCK", updatedAt: now }));
+  await assertFails(plan.update({ extraField: "Shadow field", updatedAt: now }));
+  await assertFails(plan.update({ raceDateEpochMillis: Date.now(), updatedAt: now }));
+  await assertFails(plan.update({ updatedAt: new Date(Date.now() + 60000) }));
+  await assertSucceeds(plan.update({ raceStatus: "FINISHED", updatedAt: now }));
+  await assertFails(plan.update({ raceStatus: "LIVE", updatedAt: now }));
+  await assertFails(plan.collection("spots").doc("spot_1").set(validSpotPayload()));
 });

@@ -1,4 +1,7 @@
 {
+  "functions": {
+    "source": "functions"
+  },
   "firestore": [
     {
       "database": "ai-studio-android-milepost-f3a84594-71cd-43b4-95f3-092634c2afd8",
@@ -6,6 +9,10 @@
     }
   ],
   "emulators": {
+    "auth": {
+      "host": "127.0.0.1",
+      "port": 9099
+    },
     "firestore": {
       "host": "127.0.0.1",
       "port": 8085
