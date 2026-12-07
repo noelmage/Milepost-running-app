@@ -18,4 +18,5 @@ local.properties
 debug.keystore
 *-debug.log
 node_modules/
+public/assets/aistudio/
 
