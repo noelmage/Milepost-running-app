@@ -1,0 +1,367 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.MilepostRepository
+import com.example.data.unwrapFirestoreError
+import com.example.domain.CandidateSpot
+import com.example.domain.CheerPlan
+import com.example.domain.ComputedSpotSchedule
+import com.example.domain.CourseSource
+import com.example.domain.CrewMember
+import com.example.domain.CrewStatus
+import com.example.domain.LiveRaceTelemetry
+import com.example.domain.PaceProjectionEngine
+import com.example.domain.PresetMarathonCourses
+import com.example.domain.RaceStatus
+import com.example.domain.RoutePoint
+import com.example.domain.SplitCheckIn
+import com.example.domain.TrafficLevel
+import com.example.domain.TravelMode
+import com.example.domain.UiState
+import com.example.domain.ViewingSpot
+import com.example.domain.ViewingSpotOptimizer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class RaceDayBundle(
+    val plan: CheerPlan,
+    val routePoints: List<RoutePoint>,
+    val schedule: List<ComputedSpotSchedule>,
+    val splits: List<SplitCheckIn>,
+    val crew: List<CrewMember>,
+    val telemetry: LiveRaceTelemetry,
+    val currentUserId: String,
+    val myCrewEntry: CrewMember?
+) {
+    val isOrganizer: Boolean get() = plan.ownerId == currentUserId
+    val isFinished: Boolean get() = plan.parsedRaceStatus() == RaceStatus.FINISHED
+}
+
+class RaceDayViewModel(
+    private val repository: MilepostRepository,
+    private val planId: String,
+    private val currentUserId: String
+) : ViewModel() {
+
+    private val _previewElapsedSeconds = MutableStateFlow<Int?>(null)
+    val previewElapsedSeconds: StateFlow<Int?> = _previewElapsedSeconds.asStateFlow()
+
+    private val _selectedSpotId = MutableStateFlow<String?>(null)
+    val selectedSpotId: StateFlow<String?> = _selectedSpotId.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val clockTicker = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(1000L)
+        }
+    }
+
+    val uiState: StateFlow<UiState<RaceDayBundle>> = combine(
+        repository.observePlan(planId),
+        repository.observeSpots(planId),
+        repository.observeSplits(planId),
+        repository.observeCrew(planId),
+        combine(clockTicker, _previewElapsedSeconds) { now, preview -> now to preview }
+    ) { plan, spots, splits, crew, (nowMillis, previewSec) ->
+        if (plan == null) {
+            UiState.Error("This cheer plan is no longer available.")
+        } else {
+            val routePoints = plan.resolvedRoutePoints()
+            val status = plan.parsedRaceStatus()
+            val liveElapsed = when (status) {
+                RaceStatus.LIVE -> ((nowMillis - plan.waveStartEpochMillis) / 1000L).toInt().coerceAtLeast(0)
+                RaceStatus.FINISHED -> splits.maxOfOrNull { it.elapsedSeconds }
+                    ?: (plan.totalDistanceKm * plan.targetPaceSecPerKm).toInt()
+                RaceStatus.PLANNED -> 0
+            }
+            val effectiveElapsed = previewSec ?: liveElapsed
+            val schedule = PaceProjectionEngine.computeSchedule(
+                plan = plan,
+                spots = spots,
+                splits = splits,
+                effectiveElapsedSeconds = effectiveElapsed
+            )
+            val telemetry = PaceProjectionEngine.computeTelemetry(
+                plan = plan,
+                schedule = schedule,
+                splits = splits,
+                routePoints = routePoints,
+                effectiveElapsedSeconds = effectiveElapsed,
+                previewModeActive = previewSec != null
+            )
+            UiState.Success(
+                RaceDayBundle(
+                    plan = plan,
+                    routePoints = routePoints,
+                    schedule = schedule,
+                    splits = splits,
+                    crew = crew,
+                    telemetry = telemetry,
+                    currentUserId = currentUserId,
+                    myCrewEntry = crew.firstOrNull { it.id == currentUserId }
+                )
+            )
+        }
+    }
+        .catch { error ->
+            val root = unwrapFirestoreError(error) ?: throw error
+            Log.w(TAG, "Error observing live race plan $planId", root)
+            emit(UiState.Error(root.message ?: "Failed to sync live race plan."))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    fun selectSpot(spotId: String?) {
+        _selectedSpotId.value = spotId
+    }
+
+    fun setPreviewElapsedSeconds(seconds: Int?) {
+        _previewElapsedSeconds.value = seconds
+    }
+
+    fun startRaceNow() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _previewElapsedSeconds.value = null
+            val res = repository.updateRaceStatus(
+                planId = planId,
+                newStatus = RaceStatus.LIVE,
+                waveStartEpochMillis = System.currentTimeMillis()
+            )
+            _isBusy.value = false
+            res.fold(
+                onSuccess = { _snackbarMessage.value = "Race clock started! Crew ETAs are now live." },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not start race clock." }
+            )
+        }
+    }
+
+    fun markRaceFinished() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _previewElapsedSeconds.value = null
+            val res = repository.updateRaceStatus(planId = planId, newStatus = RaceStatus.FINISHED)
+            _isBusy.value = false
+            res.fold(
+                onSuccess = { _snackbarMessage.value = "Race marked finished! Congrats to your runner!" },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not finish race." }
+            )
+        }
+    }
+
+    fun updatePlanDetails(
+        raceName: String,
+        runnerName: String,
+        runnerBib: String,
+        waveStartEpochMillis: Long,
+        targetPaceSecPerKm: Int,
+        useMiles: Boolean
+    ) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.updatePlanDetails(
+                planId = planId,
+                isOrganizer = current.isOrganizer,
+                raceName = raceName,
+                runnerName = runnerName,
+                runnerBib = runnerBib,
+                waveStartEpochMillis = waveStartEpochMillis,
+                targetPaceSecPerKm = targetPaceSecPerKm,
+                useMiles = useMiles
+            )
+            _isBusy.value = false
+            res.fold(
+                onSuccess = {
+                    _snackbarMessage.value = if (current.isOrganizer) {
+                        "Plan details saved! All viewing spot ETAs updated."
+                    } else {
+                        "Wave start time updated for the crew!"
+                    }
+                },
+                onFailure = {
+                    _snackbarMessage.value = it.message ?: "Could not save plan details."
+                }
+            )
+        }
+    }
+
+    fun reoptimizeItinerary(
+        travelMode: TravelMode,
+        trafficLevel: TrafficLevel,
+        arrivalBufferMinutes: Int
+    ) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val updateRes = repository.updatePlanTransitAndTraffic(
+                planId = planId,
+                travelMode = travelMode,
+                trafficLevel = trafficLevel,
+                arrivalBufferMinutes = arrivalBufferMinutes
+            )
+            if (updateRes.isFailure) {
+                _isBusy.value = false
+                _snackbarMessage.value = updateRes.exceptionOrNull()?.message ?: "Could not update transit profile."
+                return@launch
+            }
+
+            val candidates = if (current.plan.parsedCourseSource() == CourseSource.PRESET) {
+                PresetMarathonCourses.findById(current.plan.presetCourseId)?.candidateSpots
+                    ?: buildFallbackCandidates(current.routePoints)
+            } else {
+                buildFallbackCandidates(current.routePoints)
+            }
+
+            val effectivePace = current.telemetry.projectedPaceSecPerKm
+            val optimized = ViewingSpotOptimizer.optimizeSpots(
+                candidates = candidates,
+                targetPaceSecPerKm = effectivePace,
+                travelMode = travelMode,
+                trafficLevel = trafficLevel,
+                arrivalBufferMinutes = arrivalBufferMinutes,
+                maxSpots = 5
+            )
+            val replaceRes = repository.replaceSpots(
+                planId = planId,
+                existingSpotIds = current.schedule.map { it.spot.id },
+                newSpots = optimized
+            )
+            _isBusy.value = false
+            replaceRes.fold(
+                onSuccess = {
+                    _snackbarMessage.value = "Re-optimized ${optimized.size} spots for ${trafficLevel.label.lowercase()} traffic."
+                },
+                onFailure = {
+                    _snackbarMessage.value = it.message ?: "Could not save optimized viewing spots."
+                }
+            )
+        }
+    }
+
+    fun addCustomSpot(name: String, distanceKm: Double, crowdNote: String, transitTip: String) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            val pt = ViewingSpotOptimizer.interpolatePointAtKm(current.routePoints, distanceKm)
+            val newSpot = ViewingSpot(
+                orderIndex = current.schedule.size,
+                name = name.trim().ifBlank { "Milepost Spot" },
+                distanceKm = distanceKm.coerceIn(0.2, current.plan.totalDistanceKm),
+                latitude = pt.lat,
+                longitude = pt.lng,
+                crowdNote = crowdNote.trim().ifBlank { "Custom cheer spot added by crew." },
+                transitTip = transitTip.trim().ifBlank { "Tap Navigate in Maps for live routing." },
+                locked = true,
+                transitMinutes = 0,
+                congestionMinutes = 0
+            )
+            val res = repository.addSpot(planId, newSpot)
+            res.fold(
+                onSuccess = { _snackbarMessage.value = "Added ${newSpot.name} to the cheer plan." },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not add viewing spot." }
+            )
+        }
+    }
+
+    fun removeSpot(spotId: String) {
+        viewModelScope.launch {
+            val res = repository.deleteSpot(planId, spotId)
+            res.fold(
+                onSuccess = {
+                    if (_selectedSpotId.value == spotId) _selectedSpotId.value = null
+                    _snackbarMessage.value = "Removed viewing spot from itinerary."
+                },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not remove viewing spot." }
+            )
+        }
+    }
+
+    fun logSplit(distanceKm: Double, elapsedSeconds: Int, note: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.logSplitCheckIn(
+                planId = planId,
+                distanceKm = distanceKm,
+                elapsedSeconds = elapsedSeconds,
+                note = note
+            )
+            _isBusy.value = false
+            res.fold(
+                onSuccess = { _snackbarMessage.value = "Split logged! All future viewing ETAs updated." },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not save split check-in." }
+            )
+        }
+    }
+
+    fun deleteSplit(splitId: String) {
+        viewModelScope.launch {
+            val res = repository.deleteSplitCheckIn(planId, splitId)
+            res.onFailure { _snackbarMessage.value = it.message ?: "Could not delete split." }
+        }
+    }
+
+    fun checkInToSpot(spotId: String, spotName: String, status: CrewStatus, note: String) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            val res = repository.updateMyCrewStatus(
+                planId = planId,
+                assignedSpotId = spotId,
+                status = status,
+                statusNote = note,
+                isOrganizer = current.isOrganizer
+            )
+            res.fold(
+                onSuccess = {
+                    val label = if (spotName.isNotBlank()) " at $spotName" else ""
+                    _snackbarMessage.value = "Status updated: ${status.label}$label"
+                },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not update your status." }
+            )
+        }
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    private fun buildFallbackCandidates(routePoints: List<RoutePoint>): List<CandidateSpot> {
+        val totalKm = routePoints.lastOrNull()?.km ?: 42.195
+        val fractions = listOf(0.14, 0.27, 0.40, 0.52, 0.65, 0.78, 0.89, 0.96)
+        return fractions.mapIndexed { idx, frac ->
+            val km = totalKm * frac
+            val pt = ViewingSpotOptimizer.interpolatePointAtKm(routePoints, km)
+            CandidateSpot(
+                name = "Course Milepost ${idx + 1}",
+                distanceKm = km,
+                latitude = pt.lat,
+                longitude = pt.lng,
+                crowdNote = "Route sighting point along course.",
+                transitTip = "Use Maps handoff for walking or transit directions.",
+                priorityScore = 1.15
+            )
+        }
+    }
+
+    private companion object {
+        const val TAG = "RaceDayVM"
+    }
+}

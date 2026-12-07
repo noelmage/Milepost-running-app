@@ -1,0 +1,319 @@
+{
+  "entities": {
+    "CheerPlan": {
+      "title": "CheerPlan",
+      "description": "A shared marathon spectator plan with course parameters, runner target pace, transit/traffic settings, and crew membership.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the organizer who created the cheer plan."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (1-25) of Firebase Auth UIDs belonging to this cheer crew."
+        },
+        "shareCode": {
+          "type": "string",
+          "description": "Immutable 6-character uppercase alphanumeric invite code."
+        },
+        "raceName": {
+          "type": "string",
+          "description": "Display title of the marathon or imported GPX course."
+        },
+        "courseSource": {
+          "type": "string",
+          "enum": ["PRESET", "GPX"],
+          "description": "Whether the course came from a bundled major marathon preset or an imported GPX file."
+        },
+        "presetCourseId": {
+          "type": "string",
+          "description": "Preset marathon identifier when courseSource is PRESET, or empty string for GPX."
+        },
+        "totalDistanceKm": {
+          "type": "number",
+          "description": "Total race route distance in kilometers."
+        },
+        "runnerName": {
+          "type": "string",
+          "description": "Name of the runner being supported."
+        },
+        "runnerBib": {
+          "type": "string",
+          "description": "Optional runner bib number."
+        },
+        "waveStartEpochMillis": {
+          "type": "integer",
+          "description": "Scheduled or actual race start timestamp in epoch milliseconds."
+        },
+        "targetPaceSecPerKm": {
+          "type": "integer",
+          "description": "Target average runner pace in seconds per kilometer."
+        },
+        "travelMode": {
+          "type": "string",
+          "enum": ["WALK", "TRANSIT_WALK", "BIKE_WALK"],
+          "description": "Spectator mobility mode between viewing spots."
+        },
+        "trafficLevel": {
+          "type": "string",
+          "enum": ["LIGHT", "MODERATE", "HEAVY", "MAJOR_CRUSH"],
+          "description": "Race-day road closure and spectator crowd congestion level."
+        },
+        "arrivalBufferMinutes": {
+          "type": "integer",
+          "description": "Desired early arrival safety buffer in minutes before runner ETA."
+        },
+        "useMiles": {
+          "type": "boolean",
+          "description": "Whether distances and pace default to miles instead of kilometers."
+        },
+        "raceStatus": {
+          "type": "string",
+          "enum": ["PLANNED", "LIVE", "FINISHED"],
+          "description": "Lifecycle status of the race plan; FINISHED is terminal."
+        },
+        "routePoints": {
+          "type": "array",
+          "description": "Bounded downsampled list (<= 120 items) of course coordinate maps {lat, lng, km} for custom GPX routes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() upon creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on every mutation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "memberUids",
+        "shareCode",
+        "raceName",
+        "courseSource",
+        "presetCourseId",
+        "totalDistanceKm",
+        "runnerName",
+        "runnerBib",
+        "waveStartEpochMillis",
+        "targetPaceSecPerKm",
+        "travelMode",
+        "trafficLevel",
+        "arrivalBufferMinutes",
+        "useMiles",
+        "raceStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShareCodeLookup": {
+      "title": "ShareCodeLookup",
+      "description": "Immutable exact-lookup document mapping a 6-character invite code to a cheer plan.",
+      "type": "object",
+      "properties": {
+        "planId": {
+          "type": "string",
+          "description": "Target cheerPlan document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the plan organizer."
+        },
+        "raceName": {
+          "type": "string",
+          "description": "Race title preview for join confirmation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["planId", "ownerId", "raceName", "createdAt"]
+    },
+    "ViewingSpot": {
+      "title": "ViewingSpot",
+      "description": "A planned spectator viewing location along the marathon course.",
+      "type": "object",
+      "properties": {
+        "orderIndex": {
+          "type": "integer",
+          "description": "Ordered position of this spot along the itinerary."
+        },
+        "name": {
+          "type": "string",
+          "description": "Landmark or intersection label for the viewing spot."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Course distance mark in kilometers."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "WGS84 latitude coordinate."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "WGS84 longitude coordinate."
+        },
+        "crowdNote": {
+          "type": "string",
+          "description": "Recommended side of street or crowd visibility note."
+        },
+        "transitTip": {
+          "type": "string",
+          "description": "Nearest transit station or walking transfer tip."
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "Whether the supporter pinned this spot during re-optimization."
+        },
+        "transitMinutes": {
+          "type": "integer",
+          "description": "Estimated base transit duration from the previous spot in minutes."
+        },
+        "congestionMinutes": {
+          "type": "integer",
+          "description": "Estimated crowd and road-closure delay buffer in minutes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "orderIndex",
+        "name",
+        "distanceKm",
+        "latitude",
+        "longitude",
+        "crowdNote",
+        "transitTip",
+        "locked",
+        "transitMinutes",
+        "congestionMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SplitCheckIn": {
+      "title": "SplitCheckIn",
+      "description": "A live race-day runner sighting or timing-mat split logged by a cheer crew member.",
+      "type": "object",
+      "properties": {
+        "distanceKm": {
+          "type": "number",
+          "description": "Course distance in kilometers where the runner was spotted."
+        },
+        "elapsedSeconds": {
+          "type": "integer",
+          "description": "Runner elapsed race time in seconds at this distance mark."
+        },
+        "recordedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the crew member who logged the split."
+        },
+        "recordedByName": {
+          "type": "string",
+          "description": "Display name of the crew member who logged the split."
+        },
+        "note": {
+          "type": "string",
+          "description": "Short observational note (e.g. Looking strong, took gel)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "distanceKm",
+        "elapsedSeconds",
+        "recordedByUid",
+        "recordedByName",
+        "note",
+        "createdAt"
+      ]
+    },
+    "CrewMember": {
+      "title": "CrewMember",
+      "description": "Live station assignment and cheer status for a friend in the cheer plan.",
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "description": "Supporter display name shown to the crew."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ORGANIZER", "SUPPORTER"],
+          "description": "Role within the cheer crew."
+        },
+        "assignedSpotId": {
+          "type": "string",
+          "description": "Spot document ID this crew member is currently heading to or stationed at."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PLANNING", "EN_ROUTE", "AT_SPOT", "CHEERING", "DONE"],
+          "description": "Current live race-day status of this crew member."
+        },
+        "statusNote": {
+          "type": "string",
+          "description": "Short real-time note for friends (e.g. Holding signs by the park entrance)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "displayName",
+        "role",
+        "assignedSpotId",
+        "status",
+        "statusNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/cheerPlans/{planId}": {
+      "schema": { "$ref": "#/entities/CheerPlan" },
+      "description": "Top-level shared cheer plans scoped to memberUids."
+    },
+    "/shareCodes/{code}": {
+      "schema": { "$ref": "#/entities/ShareCodeLookup" },
+      "description": "Exact-lookup invite code mapping to join a cheer plan."
+    },
+    "/cheerPlans/{planId}/spots/{spotId}": {
+      "schema": { "$ref": "#/entities/ViewingSpot" },
+      "description": "Planned viewing spots for a cheer plan."
+    },
+    "/cheerPlans/{planId}/splits/{splitId}": {
+      "schema": { "$ref": "#/entities/SplitCheckIn" },
+      "description": "Live runner split check-ins logged by crew members."
+    },
+    "/cheerPlans/{planId}/crew/{memberUid}": {
+      "schema": { "$ref": "#/entities/CrewMember" },
+      "description": "Live crew member station check-ins and status notes."
+    }
+  }
+}

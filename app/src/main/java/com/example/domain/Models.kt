@@ -1,0 +1,249 @@
+package com.example.domain
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+const val KM_PER_MILE = 1.609344
+
+enum class CourseSource {
+    PRESET,
+    GPX;
+
+    companion object {
+        fun fromWire(raw: String?): CourseSource =
+            entries.firstOrNull { it.name == raw } ?: PRESET
+    }
+}
+
+enum class TravelMode(
+    val label: String,
+    val shortLabel: String,
+    val speedKmPerHour: Double,
+    val baseOverheadMinutes: Int
+) {
+    WALK("Walking Only", "Walk", 4.5, 3),
+    TRANSIT_WALK("Transit + Walk", "Transit", 16.5, 9),
+    BIKE_WALK("Bike / Scooter", "Bike", 13.5, 4);
+
+    companion object {
+        fun fromWire(raw: String?): TravelMode =
+            entries.firstOrNull { it.name == raw } ?: TRANSIT_WALK
+    }
+}
+
+enum class TrafficLevel(
+    val label: String,
+    val subtitle: String,
+    val travelMultiplier: Double,
+    val crossingPenaltyMinutes: Int
+) {
+    LIGHT("Light", "Open sidewalks, fast transfers", 1.0, 2),
+    MODERATE("Moderate", "Typical city race crowds", 1.25, 6),
+    HEAVY("Heavy", "Packed trains & road closures", 1.55, 12),
+    MAJOR_CRUSH("Major Crush", "World Major barricade bottlenecks", 1.95, 18);
+
+    companion object {
+        fun fromWire(raw: String?): TrafficLevel =
+            entries.firstOrNull { it.name == raw } ?: MODERATE
+    }
+}
+
+enum class RaceStatus(val label: String) {
+    PLANNED("Planned"),
+    LIVE("Race Live"),
+    FINISHED("Finished");
+
+    companion object {
+        fun fromWire(raw: String?): RaceStatus =
+            entries.firstOrNull { it.name == raw } ?: PLANNED
+    }
+}
+
+enum class CrewRole(val label: String) {
+    ORGANIZER("Organizer"),
+    SUPPORTER("Supporter");
+
+    companion object {
+        fun fromWire(raw: String?): CrewRole =
+            entries.firstOrNull { it.name == raw } ?: SUPPORTER
+    }
+}
+
+enum class CrewStatus(val label: String) {
+    PLANNING("Planning"),
+    EN_ROUTE("En Route"),
+    AT_SPOT("At Spot"),
+    CHEERING("Cheering!"),
+    DONE("Heading to Finish");
+
+    companion object {
+        fun fromWire(raw: String?): CrewStatus =
+            entries.firstOrNull { it.name == raw } ?: PLANNING
+    }
+}
+
+enum class FeasibilityRating(val label: String) {
+    COMFORTABLE("Comfortable"),
+    TIGHT("Tight Margin"),
+    AT_RISK("At Risk")
+}
+
+data class RoutePoint(
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val km: Double = 0.0
+) {
+    fun toFirestoreMap(): Map<String, Any> = mapOf(
+        "lat" to lat,
+        "lng" to lng,
+        "km" to km
+    )
+
+    companion object {
+        fun fromMap(map: Map<*, *>): RoutePoint? {
+            val lat = (map["lat"] as? Number)?.toDouble() ?: return null
+            val lng = (map["lng"] as? Number)?.toDouble() ?: return null
+            val km = (map["km"] as? Number)?.toDouble() ?: 0.0
+            return RoutePoint(lat = lat, lng = lng, km = km)
+        }
+    }
+}
+
+data class CandidateSpot(
+    val name: String,
+    val distanceKm: Double,
+    val latitude: Double,
+    val longitude: Double,
+    val crowdNote: String,
+    val transitTip: String,
+    val priorityScore: Double = 1.0
+)
+
+data class PresetCourse(
+    val id: String,
+    val name: String,
+    val city: String,
+    val editionNote: String,
+    val totalDistanceKm: Double,
+    val routePoints: List<RoutePoint>,
+    val candidateSpots: List<CandidateSpot>
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CheerPlan(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val shareCode: String = "",
+    val raceName: String = "",
+    val courseSource: String = CourseSource.PRESET.name,
+    val presetCourseId: String = "",
+    val totalDistanceKm: Double = 42.195,
+    val runnerName: String = "",
+    val runnerBib: String = "",
+    val waveStartEpochMillis: Long = 0L,
+    val targetPaceSecPerKm: Int = 310,
+    val travelMode: String = TravelMode.TRANSIT_WALK.name,
+    val trafficLevel: String = TrafficLevel.MODERATE.name,
+    val arrivalBufferMinutes: Int = 15,
+    val useMiles: Boolean = true,
+    val raceStatus: String = RaceStatus.PLANNED.name,
+    val routePoints: List<Map<String, Any>> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun parsedCourseSource(): CourseSource = CourseSource.fromWire(courseSource)
+    fun parsedTravelMode(): TravelMode = TravelMode.fromWire(travelMode)
+    fun parsedTrafficLevel(): TrafficLevel = TrafficLevel.fromWire(trafficLevel)
+    fun parsedRaceStatus(): RaceStatus = RaceStatus.fromWire(raceStatus)
+
+    fun resolvedRoutePoints(): List<RoutePoint> {
+        val fromDoc = routePoints.mapNotNull { RoutePoint.fromMap(it) }
+        if (fromDoc.size >= 2) return fromDoc
+        return PresetMarathonCourses.findById(presetCourseId)?.routePoints
+            ?: PresetMarathonCourses.all.first().routePoints
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ViewingSpot(
+    @DocumentId val id: String = "",
+    val orderIndex: Int = 0,
+    val name: String = "",
+    val distanceKm: Double = 0.0,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val crowdNote: String = "",
+    val transitTip: String = "",
+    val locked: Boolean = false,
+    val transitMinutes: Int = 0,
+    val congestionMinutes: Int = 0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SplitCheckIn(
+    @DocumentId val id: String = "",
+    val distanceKm: Double = 0.0,
+    val elapsedSeconds: Int = 0,
+    val recordedByUid: String = "",
+    val recordedByName: String = "",
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CrewMember(
+    @DocumentId val id: String = "",
+    val displayName: String = "",
+    val role: String = CrewRole.SUPPORTER.name,
+    val assignedSpotId: String = "",
+    val status: String = CrewStatus.PLANNING.name,
+    val statusNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun parsedRole(): CrewRole = CrewRole.fromWire(role)
+    fun parsedStatus(): CrewStatus = CrewStatus.fromWire(status)
+}
+
+data class ComputedSpotSchedule(
+    val spot: ViewingSpot,
+    val runnerEtaEpochMillis: Long,
+    val runnerElapsedSeconds: Int,
+    val recommendedLeavePrevEpochMillis: Long?,
+    val estimatedTransferMinutes: Int,
+    val baseTransitMinutes: Int,
+    val congestionDelayMinutes: Int,
+    val marginMinutes: Int,
+    val feasibility: FeasibilityRating,
+    val passedByRunner: Boolean,
+    val distanceFromPrevKm: Double?
+)
+
+data class LiveRaceTelemetry(
+    val effectiveElapsedSeconds: Int,
+    val estimatedDistanceKm: Double,
+    val projectedPaceSecPerKm: Int,
+    val paceDeltaSecPerKm: Int,
+    val projectedFinishSeconds: Int,
+    val runnerPosition: RoutePoint,
+    val latestSplit: SplitCheckIn?,
+    val nextSpot: ComputedSpotSchedule?,
+    val minutesUntilNextSpot: Int?,
+    val previewModeActive: Boolean
+)
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}

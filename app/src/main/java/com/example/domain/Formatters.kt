@@ -1,0 +1,91 @@
+package com.example.domain
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+object RaceFormatters {
+
+    private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+    private val dateTimeFormat = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault())
+
+    fun formatClockTime(epochMillis: Long): String = timeFormat.format(Date(epochMillis))
+
+    fun formatDateTime(epochMillis: Long): String = dateTimeFormat.format(Date(epochMillis))
+
+    fun formatDurationHms(totalSeconds: Int): String {
+        val safe = totalSeconds.coerceAtLeast(0)
+        val h = safe / 3600
+        val m = (safe % 3600) / 60
+        val s = safe % 60
+        return String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    }
+
+    fun formatPace(secPerKm: Int, useMiles: Boolean): String {
+        val unitSec = if (useMiles) (secPerKm * KM_PER_MILE).roundToInt() else secPerKm
+        val mins = unitSec / 60
+        val secs = unitSec % 60
+        val unit = if (useMiles) "/mi" else "/km"
+        return String.format(Locale.US, "%d:%02d%s", mins, secs, unit)
+    }
+
+    fun formatPaceDelta(deltaSecPerKm: Int, useMiles: Boolean): String {
+        val unitDelta = if (useMiles) (deltaSecPerKm * KM_PER_MILE).roundToInt() else deltaSecPerKm
+        if (abs(unitDelta) < 2) return "On Goal Pace"
+        val sign = if (unitDelta > 0) "+" else "-"
+        val absSec = abs(unitDelta)
+        val unit = if (useMiles) "/mi" else "/km"
+        return if (absSec >= 60) {
+            String.format(Locale.US, "%s%d:%02d%s", sign, absSec / 60, absSec % 60, unit)
+        } else {
+            String.format(Locale.US, "%s%ds%s", sign, absSec, unit)
+        }
+    }
+
+    fun formatDistance(km: Double, useMiles: Boolean): String {
+        return if (useMiles) {
+            val miles = km / KM_PER_MILE
+            String.format(Locale.US, "Mi %.1f", miles)
+        } else {
+            String.format(Locale.US, "%.1f km", km)
+        }
+    }
+
+    fun formatDistanceValue(km: Double, useMiles: Boolean): String {
+        return if (useMiles) {
+            String.format(Locale.US, "%.1f mi", km / KM_PER_MILE)
+        } else {
+            String.format(Locale.US, "%.1f km", km)
+        }
+    }
+
+    fun buildShareableItineraryText(
+        plan: CheerPlan,
+        schedule: List<ComputedSpotSchedule>
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("MILEPOST CHEER PLAN — ${plan.raceName}")
+        val bibPart = if (plan.runnerBib.isNotBlank()) " (Bib #${plan.runnerBib})" else ""
+        sb.appendLine("Runner: ${plan.runnerName}$bibPart")
+        sb.appendLine("Target Pace: ${formatPace(plan.targetPaceSecPerKm, plan.useMiles)} | Wave: ${formatClockTime(plan.waveStartEpochMillis)}")
+        sb.appendLine("Crew Join Code: ${plan.shareCode}")
+        sb.appendLine()
+        sb.appendLine("Viewing Spots:")
+        schedule.forEachIndexed { idx, item ->
+            sb.appendLine(
+                "${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}"
+            )
+            if (item.estimatedTransferMinutes > 0) {
+                sb.appendLine("   Transfer: ${item.baseTransitMinutes}m + ${item.congestionDelayMinutes}m crowd buffer (${item.feasibility.label})")
+            }
+            if (item.spot.transitTip.isNotBlank()) {
+                sb.appendLine("   Transit: ${item.spot.transitTip}")
+            }
+        }
+        sb.appendLine()
+        sb.append("Open Milepost and enter code ${plan.shareCode} to track live splits and coordinate spots together!")
+        return sb.toString()
+    }
+}

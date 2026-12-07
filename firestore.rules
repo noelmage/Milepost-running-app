@@ -1,0 +1,337 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShareCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function planDoc(planId) {
+      return get(/databases/$(database)/documents/cheerPlans/$(planId));
+    }
+
+    function isPlanMember(planId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/cheerPlans/$(planId)) &&
+        request.auth.uid in planDoc(planId).data.memberUids;
+    }
+
+    function isPlanOwner(planId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/cheerPlans/$(planId)) &&
+        planDoc(planId).data.ownerId == request.auth.uid;
+    }
+
+    function isPlanActive(planId) {
+      return planDoc(planId).data.raceStatus != 'FINISHED';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidCheerPlan(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 &&
+        data.memberUids[0] is string &&
+        isValidShareCode(data.shareCode) &&
+        data.raceName is string && data.raceName.size() >= 1 && data.raceName.size() <= 100 &&
+        data.courseSource in ['PRESET', 'GPX'] &&
+        data.presetCourseId is string && data.presetCourseId.size() <= 64 &&
+        data.totalDistanceKm is number && data.totalDistanceKm > 0 && data.totalDistanceKm <= 100 &&
+        data.runnerName is string && data.runnerName.size() >= 1 && data.runnerName.size() <= 60 &&
+        data.runnerBib is string && data.runnerBib.size() <= 20 &&
+        data.waveStartEpochMillis is int && data.waveStartEpochMillis > 0 &&
+        data.targetPaceSecPerKm is int && data.targetPaceSecPerKm >= 150 && data.targetPaceSecPerKm <= 900 &&
+        data.travelMode in ['WALK', 'TRANSIT_WALK', 'BIKE_WALK'] &&
+        data.trafficLevel in ['LIGHT', 'MODERATE', 'HEAVY', 'MAJOR_CRUSH'] &&
+        data.arrivalBufferMinutes is int && data.arrivalBufferMinutes >= 0 && data.arrivalBufferMinutes <= 60 &&
+        data.useMiles is bool &&
+        data.raceStatus in ['PLANNED', 'LIVE', 'FINISHED'] &&
+        (!('routePoints' in data) || (
+          data.routePoints is list &&
+          data.routePoints.size() <= 120 &&
+          (data.routePoints.size() == 0 || data.routePoints[0] is map)
+        )) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidShareCodeDoc(data) {
+      return isValidId(data.planId) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.raceName is string && data.raceName.size() >= 1 && data.raceName.size() <= 100 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidViewingSpot(data) {
+      return data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 50 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 100 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.crowdNote is string && data.crowdNote.size() <= 200 &&
+        data.transitTip is string && data.transitTip.size() <= 200 &&
+        data.locked is bool &&
+        data.transitMinutes is int && data.transitMinutes >= 0 && data.transitMinutes <= 180 &&
+        data.congestionMinutes is int && data.congestionMinutes >= 0 && data.congestionMinutes <= 120 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSplitCheckIn(data) {
+      return data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 100 &&
+        data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 43200 &&
+        data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
+        data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 60 &&
+        data.note is string && data.note.size() <= 160 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCrewMember(data) {
+      return data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.role in ['ORGANIZER', 'SUPPORTER'] &&
+        data.assignedSpotId is string && data.assignedSpotId.size() <= 128 &&
+        data.status in ['PLANNING', 'EN_ROUTE', 'AT_SPOT', 'CHEERING', 'DONE'] &&
+        data.statusNote is string && data.statusNote.size() <= 140 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection: shareCodes/{code} ---
+    match /shareCodes/{code} {
+      allow get: if isSignedIn() && isValidShareCode(code);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidShareCode(code) &&
+        isValidShareCodeDoc(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().keys().hasAll(['planId', 'ownerId', 'raceName', 'createdAt']) &&
+        incoming().keys().hasOnly(['planId', 'ownerId', 'raceName', 'createdAt']) &&
+        existsAfter(/databases/$(database)/documents/cheerPlans/$(incoming().planId));
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+        isValidShareCode(code) &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection: cheerPlans/{planId} ---
+    match /cheerPlans/{planId} {
+      allow get: if isSignedIn() &&
+        isValidId(planId) &&
+        request.auth.uid in existing().memberUids;
+
+      allow list: if isSignedIn() &&
+        request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+        isValidId(planId) &&
+        isValidCheerPlan(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().memberUids.size() == 1 &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().keys().hasAll([
+          'ownerId', 'memberUids', 'shareCode', 'raceName', 'courseSource',
+          'presetCourseId', 'totalDistanceKm', 'runnerName', 'runnerBib',
+          'waveStartEpochMillis', 'targetPaceSecPerKm', 'travelMode',
+          'trafficLevel', 'arrivalBufferMinutes', 'useMiles', 'raceStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'memberUids', 'shareCode', 'raceName', 'courseSource',
+          'presetCourseId', 'totalDistanceKm', 'runnerName', 'runnerBib',
+          'waveStartEpochMillis', 'targetPaceSecPerKm', 'travelMode',
+          'trafficLevel', 'arrivalBufferMinutes', 'useMiles', 'raceStatus',
+          'routePoints', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isSignedIn() &&
+        isValidId(planId) &&
+        isValidCheerPlan(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().shareCode == existing().shareCode &&
+        incoming().courseSource == existing().courseSource &&
+        incoming().presetCourseId == existing().presetCourseId &&
+        incoming().totalDistanceKm == existing().totalDistanceKm &&
+        incoming().createdAt == existing().createdAt &&
+        existing().raceStatus != 'FINISHED' && (
+          // Action 1: Organizer updates plan configuration or status
+          (
+            request.auth.uid == existing().ownerId &&
+            incoming().memberUids == existing().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'raceName', 'runnerName', 'runnerBib', 'waveStartEpochMillis',
+              'targetPaceSecPerKm', 'travelMode', 'trafficLevel',
+              'arrivalBufferMinutes', 'useMiles', 'raceStatus', 'routePoints', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Crew member updates race status or wave start on race morning
+          (
+            request.auth.uid in existing().memberUids &&
+            incoming().memberUids == existing().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'raceStatus', 'waveStartEpochMillis', 'travelMode', 'trafficLevel',
+              'arrivalBufferMinutes', 'updatedAt'
+            ])
+          ) ||
+          // Action 3: New supporter joins via verified share code
+          (
+            !(request.auth.uid in existing().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+            exists(/databases/$(database)/documents/shareCodes/$(existing().shareCode)) &&
+            get(/databases/$(database)/documents/shareCodes/$(existing().shareCode)).data.planId == planId
+          ) ||
+          // Action 4: Non-owner supporter leaves the cheer crew
+          (
+            request.auth.uid in existing().memberUids &&
+            request.auth.uid != existing().ownerId &&
+            !(request.auth.uid in incoming().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+            existing().memberUids.hasAll(incoming().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(planId) &&
+        request.auth.uid == existing().ownerId;
+
+      // --- Subcollection: spots/{spotId} ---
+      match /spots/{spotId} {
+        allow get: if isSignedIn() && isValidId(planId) && isValidId(spotId) && isPlanMember(planId);
+        allow list: if isSignedIn() && isValidId(planId) && isPlanMember(planId);
+
+        allow create: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(spotId) &&
+          isValidViewingSpot(incoming()) &&
+          incoming().keys().hasAll([
+            'orderIndex', 'name', 'distanceKm', 'latitude', 'longitude',
+            'crowdNote', 'transitTip', 'locked', 'transitMinutes',
+            'congestionMinutes', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'orderIndex', 'name', 'distanceKm', 'latitude', 'longitude',
+            'crowdNote', 'transitTip', 'locked', 'transitMinutes',
+            'congestionMinutes', 'createdAt', 'updatedAt'
+          ]) &&
+          isPlanMember(planId) &&
+          isPlanActive(planId);
+
+        allow update: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(spotId) &&
+          isValidViewingSpot(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'orderIndex', 'name', 'distanceKm', 'latitude', 'longitude',
+            'crowdNote', 'transitTip', 'locked', 'transitMinutes',
+            'congestionMinutes', 'updatedAt'
+          ]) &&
+          isPlanMember(planId) &&
+          isPlanActive(planId);
+
+        allow delete: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(spotId) &&
+          isPlanMember(planId) &&
+          isPlanActive(planId);
+      }
+
+      // --- Subcollection: splits/{splitId} ---
+      match /splits/{splitId} {
+        allow get: if isSignedIn() && isValidId(planId) && isValidId(splitId) && isPlanMember(planId);
+        allow list: if isSignedIn() && isValidId(planId) && isPlanMember(planId);
+
+        allow create: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(splitId) &&
+          isValidSplitCheckIn(incoming()) &&
+          incoming().recordedByUid == request.auth.uid &&
+          incoming().keys().hasAll([
+            'distanceKm', 'elapsedSeconds', 'recordedByUid',
+            'recordedByName', 'note', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'distanceKm', 'elapsedSeconds', 'recordedByUid',
+            'recordedByName', 'note', 'createdAt'
+          ]) &&
+          isPlanMember(planId) &&
+          isPlanActive(planId);
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(splitId) &&
+          isPlanMember(planId) &&
+          (existing().recordedByUid == request.auth.uid || isPlanOwner(planId));
+      }
+
+      // --- Subcollection: crew/{memberUid} ---
+      match /crew/{memberUid} {
+        allow get: if isSignedIn() && isValidId(planId) && isValidId(memberUid) && isPlanMember(planId);
+        allow list: if isSignedIn() && isValidId(planId) && isPlanMember(planId);
+
+        allow create: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(memberUid) &&
+          request.auth.uid == memberUid &&
+          isValidCrewMember(incoming()) &&
+          incoming().keys().hasAll([
+            'displayName', 'role', 'assignedSpotId', 'status',
+            'statusNote', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'displayName', 'role', 'assignedSpotId', 'status',
+            'statusNote', 'createdAt', 'updatedAt'
+          ]) &&
+          isPlanMember(planId) &&
+          ((incoming().role == 'ORGANIZER' && isPlanOwner(planId)) || incoming().role == 'SUPPORTER');
+
+        allow update: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(memberUid) &&
+          request.auth.uid == memberUid &&
+          isValidCrewMember(incoming()) &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'assignedSpotId', 'status', 'statusNote', 'updatedAt'
+          ]) &&
+          isPlanMember(planId);
+
+        allow delete: if isSignedIn() &&
+          isValidId(planId) &&
+          isValidId(memberUid) &&
+          (request.auth.uid == memberUid || isPlanOwner(planId));
+      }
+    }
+  }
+}
