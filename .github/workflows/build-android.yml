@@ -32,11 +32,21 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore debug signing keystore
+      - name: Restore Firebase configuration and debug signing keystore
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::Set the GOOGLE_SERVICES_JSON Actions secret to the contents of the Firebase Android google-services.json."
+            exit 1
           fi
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Set the DEBUG_KEYSTORE_BASE64 Actions secret to the base64-encoded Milepost debug keystore."
+            exit 1
+          fi
+          printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
 
       - name: Build Debug APK (ready for friends)
         run: |
