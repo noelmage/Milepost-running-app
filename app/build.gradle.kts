@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.milepost.kvrxqm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "0.7"
+    versionCode = 8
+    versionName = "8.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
