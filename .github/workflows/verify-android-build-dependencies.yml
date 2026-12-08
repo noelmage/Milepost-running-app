@@ -85,7 +85,10 @@ jobs:
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
           image='system-images;android-35;google_apis;x86_64'
-          "$sdkmanager" --install "$image"
+          "$sdkmanager" --install platform-tools emulator "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          adb start-server
           printf 'no\n' | "$avdmanager" create avd --name milepost-test --package "$image" --force
           "$ANDROID_HOME/emulator/emulator" -avd milepost-test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
           trap 'adb emu kill >/dev/null 2>&1 || true; tail -n 25 "$RUNNER_TEMP/emulator.log"' EXIT
@@ -94,6 +97,7 @@ jobs:
           adb shell input keyevent 82
           ./gradlew :app:connectedDebugAndroidTest --no-daemon --console=plain
       - name: Verify release optimization
+        if: ${{ !cancelled() }}
         run: ./gradlew :app:minifyReleaseWithR8 --no-daemon --console=plain
       - name: Summarize Android test results
         if: always()
