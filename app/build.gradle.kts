@@ -8,6 +8,13 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+// These configurations are used by AGP's device test runner.
+configurations.matching { it.name.startsWith("_internal-unified-test-platform-") }.configureEach {
+  withDependencies {
+    add(project.dependencies.platform("io.netty:netty-bom:4.1.137.Final"))
+  }
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
