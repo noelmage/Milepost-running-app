@@ -35,14 +35,14 @@ jobs:
           gradle.projectsEvaluated {
               def root = gradle.rootProject
               def app = root.project(':app')
-              root.tasks.register('verifyPatchedBuildDependencies') {
+              def modulesIn = { configuration ->
+                  def result = configuration.incoming.resolutionResult
+                  def unresolved = result.allDependencies.findAll { it instanceof UnresolvedDependencyResult }
+                  assert unresolved.empty : "Unresolved dependencies in " + configuration.name + ": " + unresolved
+                  result.allComponents.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }
+              }
+              root.tasks.register('verifyPatchedBuildClasspath') {
                   doLast {
-                      def modulesIn = { configuration ->
-                          def result = configuration.incoming.resolutionResult
-                          def unresolved = result.allDependencies.findAll { it instanceof UnresolvedDependencyResult }
-                          assert unresolved.empty : "Unresolved dependencies in " + configuration.name + ": " + unresolved
-                          result.allComponents.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }
-                      }
                       def buildModules = modulesIn(root.buildscript.configurations.getByName('classpath'))
                       assert gradle.gradleVersion == '9.3.1'
                       assert buildModules.any { it.group == 'com.android.tools.build' && it.module == 'gradle' && it.version == '9.1.1' }
@@ -54,6 +54,10 @@ jobs:
                           println "Verified build classpath: " + lib
                       }
 
+                  }
+              }
+              app.tasks.register('verifyPatchedTestDependencies') {
+                  doLast {
                       ['core', 'android-test-plugin-host-emulator-control'].each { slot ->
                           def configuration = app.configurations.getByName('_internal-unified-test-platform-' + slot)
                           def netty = modulesIn(configuration).findAll { it.group == 'io.netty' && it.version.startsWith('4.1.') }
@@ -69,7 +73,7 @@ jobs:
               }
           }
           GRADLE
-          ./gradlew -I "$RUNNER_TEMP/verify-build-dependencies.gradle" verifyPatchedBuildDependencies --no-daemon --no-configuration-cache --console=plain
+          ./gradlew -I "$RUNNER_TEMP/verify-build-dependencies.gradle" :verifyPatchedBuildClasspath :app:verifyPatchedTestDependencies --no-daemon --no-configuration-cache --console=plain
       - name: Run Android unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
       - name: Run Android emulator tests
