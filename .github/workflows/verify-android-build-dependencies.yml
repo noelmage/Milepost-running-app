@@ -1,0 +1,112 @@
+name: Verify Android build dependency patches
+on:
+  push:
+    branches:
+      - codex/verify-android-build-dependencies
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare test-only Android configuration
+        shell: bash
+        run: |
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/test_google_services.xml <<'XML'
+          <resources>
+            <string name="default_web_client_id" translatable="false">test.invalid</string>
+          </resources>
+          XML
+          keytool -genkeypair -keystore debug.keystore -storetype JKS -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Milepost Instrumentation Test'
+      - name: Verify patched dependency versions
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/verify-build-dependencies.gradle" <<'GRADLE'
+          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+          import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+
+          gradle.projectsEvaluated {
+              def root = gradle.rootProject
+              def app = root.project(':app')
+              root.tasks.register('verifyPatchedBuildDependencies') {
+                  doLast {
+                      def modulesIn = { configuration ->
+                          def result = configuration.incoming.resolutionResult
+                          def unresolved = result.allDependencies.findAll { it instanceof UnresolvedDependencyResult }
+                          assert unresolved.empty : "Unresolved dependencies in " + configuration.name + ": " + unresolved
+                          result.allComponents.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }
+                      }
+                      def buildModules = modulesIn(root.buildscript.configurations.getByName('classpath'))
+                      assert gradle.gradleVersion == '9.3.1'
+                      assert buildModules.any { it.group == 'com.android.tools.build' && it.module == 'gradle' && it.version == '9.1.1' }
+                      println 'Verified Gradle 9.3.1 and Android Gradle Plugin 9.1.1'
+
+                      ['bcprov-jdk18on', 'bcpkix-jdk18on', 'bcutil-jdk18on'].each { name ->
+                          def lib = buildModules.find { it.group == 'org.bouncycastle' && it.module == name }
+                          assert lib?.version == '1.85' : "Unexpected Bouncy Castle version for " + name + ": " + lib
+                          println "Verified build classpath: " + lib
+                      }
+
+                      ['core', 'android-test-plugin-host-emulator-control'].each { slot ->
+                          def configuration = app.configurations.getByName('_internal-unified-test-platform-' + slot)
+                          def netty = modulesIn(configuration).findAll { it.group == 'io.netty' && it.version.startsWith('4.1.') }
+                          assert netty.any { it.module == 'netty-handler' } : "Missing Netty handler in " + configuration.name
+                          assert netty.every { it.version == '4.1.137.Final' } : "Netty versions are not aligned: " + netty
+                          println "Verified " + configuration.name + ": " + netty
+                      }
+
+                      def release = modulesIn(app.configurations.getByName('releaseRuntimeClasspath'))
+                      assert !release.any { it.group == 'io.netty' || it.group == 'org.bouncycastle' }
+                      println 'Verified the release runtime excludes the patched toolchain libraries'
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew -I "$RUNNER_TEMP/verify-build-dependencies.gradle" verifyPatchedBuildDependencies --no-daemon --no-configuration-cache --console=plain
+      - name: Run Android unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+      - name: Run Android emulator tests
+        shell: bash
+        run: |
+          if [[ -e /dev/kvm && ! -w /dev/kvm ]]; then
+            sudo chown "$USER" /dev/kvm
+          fi
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          image='system-images;android-35;google_apis;x86_64'
+          "$sdkmanager" --install "$image"
+          printf 'no\n' | "$avdmanager" create avd --name milepost-test --package "$image" --force
+          "$ANDROID_HOME/emulator/emulator" -avd milepost-test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb emu kill >/dev/null 2>&1 || true; tail -n 25 "$RUNNER_TEMP/emulator.log"' EXIT
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 5; done'
+          adb shell input keyevent 82
+          ./gradlew :app:connectedDebugAndroidTest --no-daemon --console=plain
+      - name: Verify release optimization
+        run: ./gradlew :app:minifyReleaseWithR8 --no-daemon --console=plain
+      - name: Summarize Android test results
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          paths = {
+              "Unit tests": Path("app/build/test-results/testDebugUnitTest"),
+              "Emulator tests": Path("app/build/outputs/androidTest-results/connected"),
+          }
+          for label, path in paths.items():
+              counts = dict.fromkeys(("tests", "failures", "errors", "skipped"), 0)
+              for report in sorted(path.rglob("TEST-*.xml")):
+                  root = ElementTree.parse(report).getroot()
+                  for field in counts:
+                      counts[field] += int(root.get(field, 0))
+              print(f"{label}: {counts}")
+          PY
