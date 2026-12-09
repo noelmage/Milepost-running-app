@@ -12,7 +12,11 @@ plugins {
 configurations.matching { it.name.startsWith("_internal-unified-test-platform-") }.configureEach {
   withDependencies {
     add(project.dependencies.platform("io.netty:netty-bom:4.1.137.Final"))
+    add(project.dependencies.platform("org.bouncycastle:bc-jdk18on-bom:1.85"))
   }
+  dependencyConstraints.add(
+    project.dependencies.constraints.create("com.google.guava:guava:33.7.2-jre")
+  )
 }
 
 android {
@@ -23,8 +27,8 @@ android {
     applicationId = "com.aistudio.milepost.kvrxqm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 11
-    versionName = "11.0"
+    versionCode = 12
+    versionName = "12.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -73,16 +73,26 @@ object RaceFormatters {
         sb.appendLine("MILEPOST CHEER PLAN — ${plan.raceName}")
         val bibPart = if (plan.runnerBib.isNotBlank()) " (Bib #${plan.runnerBib})" else ""
         sb.appendLine("Runner: ${plan.runnerName}$bibPart")
-        sb.appendLine("Target Pace: ${formatPace(plan.targetPaceSecPerKm, plan.useMiles)} | Wave: ${formatClockTime(plan.waveStartEpochMillis)}")
+        sb.appendLine("Wave: ${formatDateTime(plan.waveStartEpochMillis)} | Target Pace: ${formatPace(plan.targetPaceSecPerKm, plan.useMiles)}")
         sb.appendLine("Crew Join Code: ${plan.shareCode}")
         sb.appendLine()
-        sb.appendLine("Viewing Spots:")
+        sb.appendLine("Viewing Stations:")
         schedule.forEachIndexed { idx, item ->
             sb.appendLine(
                 "${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}"
             )
-            if (item.estimatedTransferMinutes > 0) {
-                sb.appendLine("   Transfer: ${item.baseTransitMinutes}m + ${item.congestionDelayMinutes}m crowd buffer (${item.feasibility.label})")
+            val leaveEpoch = item.recommendedLeavePrevEpochMillis
+            if (leaveEpoch != null) {
+                val verb = if (idx == 0) "Arrive by" else "Leave by"
+                val transferPart = if (idx > 0 && item.estimatedTransferMinutes > 0) {
+                    " (${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd · ${item.feasibility.label})"
+                } else {
+                    ""
+                }
+                sb.appendLine("   $verb ${formatClockTime(leaveEpoch)}$transferPart")
+            }
+            if (item.spot.crowdNote.isNotBlank()) {
+                sb.appendLine("   Spot: ${item.spot.crowdNote}")
             }
             if (item.spot.transitTip.isNotBlank()) {
                 sb.appendLine("   Transit: ${item.spot.transitTip}")

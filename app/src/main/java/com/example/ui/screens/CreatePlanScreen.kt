@@ -75,6 +75,7 @@ import com.example.domain.PresetMarathonCourses
 import com.example.domain.RaceFormatters
 import com.example.domain.TrafficLevel
 import com.example.domain.TravelMode
+import com.example.ui.components.DistanceUnitToggle
 import com.example.ui.components.EditorialCourseMap
 import com.example.ui.components.EditorialSectionKicker
 import com.example.ui.components.MilepostMedallion
@@ -271,25 +272,17 @@ fun CreatePlanScreen(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     EditorialSectionKicker("Step 2 · Runner & Pace")
                                     Text("Who Are You Cheering For?", style = MaterialTheme.typography.titleLarge)
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilterChip(
-                                        selected = state.useMiles,
-                                        onClick = { viewModel.toggleUnits(true) },
-                                        label = { Text("mi") }
-                                    )
-                                    FilterChip(
-                                        selected = !state.useMiles,
-                                        onClick = { viewModel.toggleUnits(false) },
-                                        label = { Text("km") }
-                                    )
-                                }
+                                DistanceUnitToggle(
+                                    useMiles = state.useMiles,
+                                    onToggle = viewModel::toggleUnits
+                                )
                             }
 
                             OutlinedTextField(

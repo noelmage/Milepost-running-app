@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.CheerPlan
 import com.example.domain.RaceFormatters
+import com.example.ui.components.DistanceUnitToggle
 import com.example.ui.components.EditorialSectionKicker
 import com.example.ui.theme.MilepostTextStyles
 import java.util.Calendar
@@ -250,22 +251,18 @@ fun EditPlanDetailsSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Target Pace & Units", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = useMiles,
-                                onClick = { useMiles = true },
-                                label = { Text("mi") }
-                            )
-                            FilterChip(
-                                selected = !useMiles,
-                                onClick = { useMiles = false },
-                                label = { Text("km") }
-                            )
-                        }
+                        Text(
+                            text = "Target Pace & Units",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DistanceUnitToggle(
+                            useMiles = useMiles,
+                            onToggle = { useMiles = it }
+                        )
                     }
 
                     Text(

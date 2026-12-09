@@ -4,8 +4,19 @@ buildscript {
     mavenCentral()
   }
   dependencies {
-    // Align the Bouncy Castle modules used by the Android Gradle Plugin.
+    // Align build-time transitive dependencies used by the Android Gradle Plugin.
     classpath(platform("org.bouncycastle:bc-jdk18on-bom:1.85"))
+    constraints {
+      classpath("com.google.guava:guava:33.7.2-jre") {
+        because("Fixes GHSA/Dependabot #55 in AGP buildscript classpath.")
+      }
+      classpath("org.bitbucket.b_c:jose4j:0.9.6") {
+        because("Fixes CVE-2024-29371 / Dependabot #14 in AGP buildscript classpath.")
+      }
+      classpath("org.jdom:jdom2:2.0.6.1") {
+        because("Fixes CVE-2021-33813 / Dependabot #12 in AGP buildscript classpath.")
+      }
+    }
   }
 }
 

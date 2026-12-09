@@ -310,6 +310,29 @@ class RaceDayViewModel(
         }
     }
 
+    fun logRunnerPassedSpot(spot: ViewingSpot, elapsedSeconds: Int) {
+        if (_isBusy.value) return
+        val safeElapsed = elapsedSeconds.coerceAtLeast(60)
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.logSplitCheckIn(
+                planId = planId,
+                distanceKm = spot.distanceKm.coerceAtLeast(0.2),
+                elapsedSeconds = safeElapsed,
+                note = "Spotted passing ${spot.name}"
+            )
+            _isBusy.value = false
+            res.fold(
+                onSuccess = {
+                    _snackbarMessage.value = "Logged runner passing ${spot.name}! Downstream ETAs updated."
+                },
+                onFailure = {
+                    _snackbarMessage.value = it.message ?: "Could not log spot split."
+                }
+            )
+        }
+    }
+
     fun deleteSplit(splitId: String) {
         viewModelScope.launch {
             val res = repository.deleteSplitCheckIn(planId, splitId)

@@ -303,12 +303,15 @@ fun ReoptimizeTrafficSheet(
 @Composable
 fun AddCustomSpotSheet(
     plan: CheerPlan,
+    initialDistanceKm: Double? = null,
     onDismiss: () -> Unit,
     onAdd: (name: String, distanceKm: Double, crowdNote: String, transitTip: String) -> Unit
 ) {
     val maxKm = plan.totalDistanceKm.coerceAtLeast(1.0)
     var name by remember { mutableStateOf("") }
-    var distanceKm by remember { mutableDoubleStateOf((maxKm * 0.5).coerceIn(1.0, maxKm)) }
+    var distanceKm by remember(initialDistanceKm) {
+        mutableDoubleStateOf((initialDistanceKm ?: (maxKm * 0.5)).coerceIn(0.5, maxKm))
+    }
     var crowdNote by remember { mutableStateOf("") }
     var transitTip by remember { mutableStateOf("") }
 

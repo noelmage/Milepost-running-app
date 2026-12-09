@@ -1,3 +1,24 @@
 <resources>
     <string name="app_name">Milepost</string>
+    <string name="map_legend_course">Course</string>
+    <string name="map_legend_spots">Spots</string>
+    <string name="map_legend_runner">Runner</string>
+    <string name="map_roads_label">Roads</string>
+    <string name="map_roads_loading">Loading roads</string>
+    <string name="map_roads_retry">Retry roads</string>
+    <string name="map_roads_toggle_hide">Hide major roads</string>
+    <string name="map_roads_toggle_show">Show major roads</string>
+    <string name="map_reset_zoom">Reset map zoom</string>
+    <string name="map_osm_attribution">© OpenStreetMap</string>
+    <string name="map_long_press_hint">Long-press route to pin a spot</string>
+    <string name="just_passed_here">Just Passed</string>
+    <string name="offline_banner_title">Offline Race-Day Mode</string>
+    <string name="offline_banner_subtitle">Showing cached plan &amp; roads. Changes will sync automatically when signal returns.</string>
+    <string name="alerts_channel_name">Race-Day Spotting Alerts</string>
+    <string name="alerts_channel_description">Leave-now reminders and runner-approaching alerts for your cheering stations.</string>
+    <string name="readiness_toolbar_cd">Spotting alerts and offline race-day prep</string>
+    <string name="share_card_title">Share Cheering Card</string>
+    <string name="share_card_pdf">Share Printable PDF Card</string>
+    <string name="share_card_text">Share as Text Message</string>
+    <string name="share_card_copy">Copy Itinerary Text</string>
 </resources>
