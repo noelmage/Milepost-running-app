@@ -111,7 +111,9 @@ import com.example.viewmodel.RaceDayBundle
 import com.example.viewmodel.RaceDayViewModel
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class RaceDayTab(val label: String, val icon: ImageVector) {
     ITINERARY("Itinerary", Icons.Filled.FormatListNumbered),
@@ -160,10 +162,15 @@ fun RaceDayCommandScreen(
     val bundle = (state as? UiState.Success)?.data
     val planId = bundle?.plan?.id.orEmpty()
     var alertsSummary by remember(planId) {
-        val enabled = planId.isNotBlank() &&
+        mutableStateOf(AlertsSyncSummary(enabled = false, scheduledCount = 0, nextTriggerEpochMillis = null))
+    }
+    LaunchedEffect(planId) {
+        if (planId.isBlank()) return@LaunchedEffect
+        val enabled = withContext(Dispatchers.IO) {
             SpottingAlertsManager.isEnabledForPlan(context, planId) &&
-            SpottingAlertsManager.hasNotificationPermission(context)
-        mutableStateOf(AlertsSyncSummary(enabled = enabled, scheduledCount = 0, nextTriggerEpochMillis = null))
+                SpottingAlertsManager.hasNotificationPermission(context)
+        }
+        alertsSummary = alertsSummary.copy(enabled = enabled)
     }
 
     // Keep local spotting alarms aligned whenever live splits or edits shift ETAs
@@ -173,20 +180,37 @@ fun RaceDayCommandScreen(
     LaunchedEffect(bundle?.plan?.id, scheduleAlertSignature, alertsSummary.enabled) {
         val data = bundle ?: return@LaunchedEffect
         if (alertsSummary.enabled && !data.isFinished) {
-            alertsSummary = SpottingAlertsManager.syncAlertsForPlan(context, data.plan, data.schedule)
+            alertsSummary = withContext(Dispatchers.IO) {
+                SpottingAlertsManager.syncAlertsForPlan(context, data.plan, data.schedule)
+            }
         } else if (data.isFinished && alertsSummary.enabled) {
-            SpottingAlertsManager.cancelAlertsForPlan(context, data.plan.id)
+            withContext(Dispatchers.IO) {
+                SpottingAlertsManager.cancelAlertsForPlan(context, data.plan.id)
+            }
             alertsSummary = alertsSummary.copy(scheduledCount = 0, nextTriggerEpochMillis = null)
         }
     }
 
-    val roadsCachedOnDisk = remember(bundle?.routePoints, bundle?.schedule, isOnline) {
-        val data = bundle ?: return@remember false
-        val bbox = MajorRoadsRepository.computeBoundingBox(
+    val spotCoordSignature = remember(bundle?.schedule) {
+        bundle?.schedule?.joinToString("|") { "${it.spot.id}:${it.spot.latitude}:${it.spot.longitude}" }.orEmpty()
+    }
+    val roadBbox = remember(bundle?.routePoints, spotCoordSignature) {
+        val data = bundle ?: return@remember null
+        MajorRoadsRepository.computeBoundingBox(
             routePoints = data.routePoints,
             extraPoints = data.schedule.map { RoutePoint(it.spot.latitude, it.spot.longitude) }
         )
-        bbox != null && MajorRoadsRepository.isCachedOnDisk(context, bbox)
+    }
+    var roadsCachedOnDisk by remember(roadBbox?.cacheKey) { mutableStateOf(false) }
+    LaunchedEffect(roadBbox?.cacheKey, isOnline) {
+        val bbox = roadBbox
+        roadsCachedOnDisk = if (bbox == null) {
+            false
+        } else {
+            withContext(Dispatchers.IO) {
+                MajorRoadsRepository.isCachedOnDisk(context, bbox)
+            }
+        }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

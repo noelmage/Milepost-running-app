@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,7 +51,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -78,7 +81,9 @@ import com.example.domain.FeasibilityRating
 import com.example.domain.RoutePoint
 import com.example.domain.ViewingSpot
 import com.example.ui.theme.MilepostTextStyles
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -93,6 +98,72 @@ data class MapSpotPin(
     val feasibility: FeasibilityRating = FeasibilityRating.COMFORTABLE,
     val passed: Boolean = false
 )
+
+private class MapHitTestCache {
+    var pinOffsets: List<Pair<String, Offset>> = emptyList()
+    var projectedRoute: List<Pair<RoutePoint, Offset>> = emptyList()
+}
+
+private data class MapProjectionBounds(
+    val midLat: Double,
+    val midLng: Double,
+    val spanX: Double,
+    val spanY: Double,
+    val lngScale: Double
+) {
+    fun project(lat: Double, lng: Double, size: Size, zoom: Float, pan: Offset): Offset {
+        val pad = size.minDimension * 0.14f
+        val availW = (size.width - pad * 2f).coerceAtLeast(10f)
+        val availH = (size.height - pad * 2f).coerceAtLeast(10f)
+        val baseScale = minOf(availW / spanX.toFloat(), availH / spanY.toFloat())
+        val rawX = ((lng - midLng) * lngScale).toFloat() * baseScale
+        val rawY = -((lat - midLat).toFloat() * baseScale)
+        return Offset(
+            x = size.width / 2f + rawX * zoom + pan.x,
+            y = size.height / 2f + rawY * zoom + pan.y
+        )
+    }
+}
+
+private fun computeProjectionBounds(
+    routePoints: List<RoutePoint>,
+    spots: List<MapSpotPin>,
+    runnerPosition: RoutePoint?
+): MapProjectionBounds? {
+    if (routePoints.size < 2) return null
+
+    var latSum = 0.0
+    var minLat = Double.POSITIVE_INFINITY
+    var maxLat = Double.NEGATIVE_INFINITY
+    var minLng = Double.POSITIVE_INFINITY
+    var maxLng = Double.NEGATIVE_INFINITY
+
+    fun absorb(lat: Double, lng: Double) {
+        if (lat < minLat) minLat = lat
+        if (lat > maxLat) maxLat = lat
+        if (lng < minLng) minLng = lng
+        if (lng > maxLng) maxLng = lng
+    }
+
+    for (pt in routePoints) {
+        latSum += pt.lat
+        absorb(pt.lat, pt.lng)
+    }
+    for (spot in spots) {
+        absorb(spot.latitude, spot.longitude)
+    }
+    runnerPosition?.let { absorb(it.lat, it.lng) }
+
+    val meanLatRad = Math.toRadians(latSum / routePoints.size)
+    val lngScale = cos(meanLatRad).coerceAtLeast(0.35)
+    return MapProjectionBounds(
+        midLat = (minLat + maxLat) / 2.0,
+        midLng = (minLng + maxLng) / 2.0,
+        spanX = max(0.004, (maxLng - minLng) * lngScale),
+        spanY = max(0.004, maxLat - minLat),
+        lngScale = lngScale
+    )
+}
 
 @Composable
 fun EditorialCourseMap(
@@ -135,12 +206,21 @@ fun EditorialCourseMap(
             streetHalo = colorScheme.surfaceVariant
         )
     }
+    val roadLabelPaints = remember(roadPalette) { RoadLabelPaints(roadPalette) }
+    val pinNumberPaint = remember(cardBg) {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            textAlign = android.graphics.Paint.Align.CENTER
+            textSize = 26f
+            isFakeBoldText = true
+            color = cardBg.toArgb()
+        }
+    }
 
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    var lastPinOffsets by remember { mutableStateOf<List<Pair<String, Offset>>>(emptyList()) }
-    var lastProjectedRoute by remember { mutableStateOf<List<Pair<RoutePoint, Offset>>>(emptyList()) }
+    val hitTestCache = remember { MapHitTestCache() }
     var showRoads by remember(showMajorRoadsByDefault) { mutableStateOf(showMajorRoadsByDefault) }
     var retryCounter by remember { mutableIntStateOf(0) }
 
@@ -175,6 +255,10 @@ fun EditorialCourseMap(
         }
     }
 
+    val projectionBounds = remember(routePoints, spots, runnerPosition) {
+        computeProjectionBounds(routePoints, spots, runnerPosition)
+    }
+
     val roadBbox = remember(routePoints, spots) {
         MajorRoadsRepository.computeBoundingBox(
             routePoints = routePoints,
@@ -195,8 +279,15 @@ fun EditorialCourseMap(
         val forceRefresh = retryCounter > 0
         if (!forceRefresh && roadsState is MajorRoadsState.Loaded) return@LaunchedEffect
 
-        // Debounce network fetches briefly when rapidly browsing preset courses
-        if (!forceRefresh && !MajorRoadsRepository.isCachedOnDisk(context.applicationContext, bbox)) {
+        // Debounce network fetches briefly when rapidly browsing preset courses (check disk off main thread)
+        val hasDiskCache = if (!forceRefresh) {
+            withContext(Dispatchers.IO) {
+                MajorRoadsRepository.isCachedOnDisk(context.applicationContext, bbox)
+            }
+        } else {
+            false
+        }
+        if (!forceRefresh && !hasDiskCache) {
             delay(350L)
         }
 
@@ -220,26 +311,6 @@ fun EditorialCourseMap(
     }
     val gridColor = colorScheme.outlineVariant.copy(
         alpha = if (activeRoads.isNotEmpty()) 0.28f else 0.55f
-    )
-
-    val pulseTransition = rememberInfiniteTransition(label = "runnerPulse")
-    val pulseRadius by pulseTransition.animateFloat(
-        initialValue = 12f,
-        targetValue = 28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "runnerPulseRadius"
-    )
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 0.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "runnerPulseAlpha"
     )
 
     val gestureModifier = if (interactive) {
@@ -291,7 +362,7 @@ fun EditorialCourseMap(
                 detectTapGestures(
                     onTap = { tapOffset ->
                         val callback = latestOnSpotSelected ?: return@detectTapGestures
-                        val hit = lastPinOffsets.minByOrNull { (_, pos) ->
+                        val hit = hitTestCache.pinOffsets.minByOrNull { (_, pos) ->
                             hypot((pos.x - tapOffset.x).toDouble(), (pos.y - tapOffset.y).toDouble())
                         }
                         if (hit != null) {
@@ -311,7 +382,7 @@ fun EditorialCourseMap(
                     },
                     onLongPress = { pressOffset ->
                         val callback = latestOnCourseLongPress ?: return@detectTapGestures
-                        val snapped = snapOffsetToRoute(pressOffset, lastProjectedRoute)
+                        val snapped = snapOffsetToRoute(pressOffset, hitTestCache.projectedRoute)
                         if (snapped != null) {
                             callback(snapped)
                         }
@@ -322,6 +393,8 @@ fun EditorialCourseMap(
         Modifier
     }
 
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f) }
+
     Surface(
         modifier = modifier.testTag("editorial_course_map"),
         shape = RoundedCornerShape(18.dp),
@@ -329,186 +402,166 @@ fun EditorialCourseMap(
         border = BorderStroke(1.dp, colorScheme.outlineVariant)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Canvas(
+            // Static / camera-cached map layer: NEVER invalidates on runner pulse animation frames!
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(18.dp))
                     .onSizeChanged { canvasSize = it }
                     .then(gestureModifier)
-            ) {
-                // Subtle cartographic parchment graticule lines
-                val gridStep = 56f
-                var gx = gridStep
-                while (gx < size.width) {
-                    drawLine(gridColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
-                    gx += gridStep
-                }
-                var gy = gridStep
-                while (gy < size.height) {
-                    drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
-                    gy += gridStep
-                }
+                    .drawWithCache {
+                        val bounds = projectionBounds
+                        val currentZoom = zoom
+                        val currentPan = pan
+                        val currentRoads = activeRoads
+                        val currentSelectedId = selectedSpotId
 
-                if (routePoints.size < 2) return@Canvas
+                        if (bounds == null) {
+                            hitTestCache.pinOffsets = emptyList()
+                            hitTestCache.projectedRoute = emptyList()
+                            onDrawBehind {
+                                drawGraticule(gridColor)
+                            }
+                        } else {
+                            fun project(lat: Double, lng: Double): Offset =
+                                bounds.project(lat, lng, size, currentZoom, currentPan)
 
-                // Aspect-correct equirectangular projection with cosine latitude scaling
-                val meanLatRad = Math.toRadians(routePoints.map { it.lat }.average())
-                val lngScale = cos(meanLatRad).coerceAtLeast(0.35)
+                            val pinPositions = spots.map { it to project(it.latitude, it.longitude) }
+                            hitTestCache.pinOffsets = pinPositions.map { (pin, pos) -> pin.id to pos }
+                            val runnerOffset = runnerPosition?.let { project(it.lat, it.lng) }
 
-                val allLats = buildList {
-                    routePoints.forEach { add(it.lat) }
-                    spots.forEach { add(it.latitude) }
-                    runnerPosition?.let { add(it.lat) }
-                }
-                val allLngs = buildList {
-                    routePoints.forEach { add(it.lng) }
-                    spots.forEach { add(it.longitude) }
-                    runnerPosition?.let { add(it.lng) }
-                }
+                            val avoidLabelPoints = buildList(pinPositions.size + 1) {
+                                pinPositions.forEach { add(it.second) }
+                                runnerOffset?.let { add(it) }
+                            }
+                            val preparedRoads = if (currentRoads.isNotEmpty()) {
+                                prepareMajorRoadLayer(
+                                    roads = currentRoads,
+                                    size = size,
+                                    zoom = currentZoom,
+                                    paints = roadLabelPaints,
+                                    project = ::project,
+                                    avoidPoints = avoidLabelPoints
+                                )
+                            } else {
+                                null
+                            }
 
-                val minLat = allLats.minOrNull() ?: 0.0
-                val maxLat = allLats.maxOrNull() ?: 1.0
-                val minLng = allLngs.minOrNull() ?: 0.0
-                val maxLng = allLngs.maxOrNull() ?: 1.0
+                            val routePath = Path()
+                            val projectedRoute = ArrayList<Pair<RoutePoint, Offset>>(routePoints.size)
+                            routePoints.forEachIndexed { idx, pt ->
+                                val o = project(pt.lat, pt.lng)
+                                projectedRoute.add(pt to o)
+                                if (idx == 0) routePath.moveTo(o.x, o.y) else routePath.lineTo(o.x, o.y)
+                            }
+                            hitTestCache.projectedRoute = projectedRoute
 
-                val spanY = max(0.004, maxLat - minLat)
-                val spanX = max(0.004, (maxLng - minLng) * lngScale)
+                            val startPt = project(routePoints.first().lat, routePoints.first().lng)
+                            val finishPt = project(routePoints.last().lat, routePoints.last().lng)
 
-                val pad = size.minDimension * 0.14f
-                val availW = (size.width - pad * 2f).coerceAtLeast(10f)
-                val availH = (size.height - pad * 2f).coerceAtLeast(10f)
-                val baseScale = minOf(availW / spanX.toFloat(), availH / spanY.toFloat())
-                val centerX = size.width / 2f
-                val centerY = size.height / 2f
-                val midLat = (minLat + maxLat) / 2.0
-                val midLng = (minLng + maxLng) / 2.0
+                            val transferArcs = buildList(max(0, pinPositions.size - 1)) {
+                                for (i in 1 until pinPositions.size) {
+                                    val prevPos = pinPositions[i - 1].second
+                                    val currPos = pinPositions[i].second
+                                    val currPin = pinPositions[i].first
+                                    val arcColor = when (currPin.feasibility) {
+                                        FeasibilityRating.COMFORTABLE -> transferColor
+                                        FeasibilityRating.TIGHT -> ochreColor
+                                        FeasibilityRating.AT_RISK -> crimsonColor
+                                    }
+                                    val mid = Offset((prevPos.x + currPos.x) / 2f, (prevPos.y + currPos.y) / 2f)
+                                    val dx = currPos.x - prevPos.x
+                                    val dy = currPos.y - prevPos.y
+                                    val control = Offset(mid.x - dy * 0.14f, mid.y + dx * 0.14f)
+                                    val transferPath = Path().apply {
+                                        moveTo(prevPos.x, prevPos.y)
+                                        quadraticTo(control.x, control.y, currPos.x, currPos.y)
+                                    }
+                                    add(transferPath to arcColor)
+                                }
+                            }
 
-                fun project(lat: Double, lng: Double): Offset {
-                    val rawX = ((lng - midLng) * lngScale).toFloat() * baseScale
-                    val rawY = -((lat - midLat).toFloat() * baseScale)
-                    return Offset(
-                        x = centerX + rawX * zoom + pan.x,
-                        y = centerY + rawY * zoom + pan.y
-                    )
-                }
+                            onDrawBehind {
+                                drawGraticule(gridColor)
 
-                val pinPositions = spots.map { it to project(it.latitude, it.longitude) }
-                lastPinOffsets = pinPositions.map { (pin, pos) -> pin.id to pos }
-                val runnerOffset = runnerPosition?.let { project(it.lat, it.lng) }
+                                if (preparedRoads != null) {
+                                    drawPreparedRoadLayer(
+                                        layer = preparedRoads,
+                                        zoom = currentZoom,
+                                        palette = roadPalette,
+                                        paints = roadLabelPaints
+                                    )
+                                }
 
-                // Draw OpenStreetMap major roads layer beneath the race course
-                if (activeRoads.isNotEmpty()) {
-                    val avoidLabelPoints = buildList {
-                        pinPositions.forEach { add(it.second) }
-                        runnerOffset?.let { add(it) }
+                                // Course polyline with crisp paper halo + terracotta ink ribbon
+                                drawPath(
+                                    path = routePath,
+                                    color = routeHalo.copy(alpha = 0.90f),
+                                    style = Stroke(width = 13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                                drawPath(
+                                    path = routePath,
+                                    color = routeColor,
+                                    style = Stroke(width = 6.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+
+                                // Start & Finish badges
+                                drawCircle(color = pineColor, radius = 9f, center = startPt)
+                                drawCircle(color = cardBg, radius = 4f, center = startPt)
+                                drawCircle(color = inkColor, radius = 10f, center = finishPt)
+                                drawCircle(color = cardBg, radius = 4.5f, center = finishPt)
+
+                                // Spectator transfer dashed arcs between consecutive viewing spots
+                                for ((transferPath, arcColor) in transferArcs) {
+                                    drawPath(
+                                        path = transferPath,
+                                        color = arcColor.copy(alpha = 0.72f),
+                                        style = Stroke(width = 3.5f, pathEffect = dashEffect, cap = StrokeCap.Round)
+                                    )
+                                }
+
+                                // Numbered viewing spot medallions
+                                val textHalfOffset = (pinNumberPaint.descent() + pinNumberPaint.ascent()) / 2f
+                                for ((pin, pos) in pinPositions) {
+                                    val isSelected = pin.id == currentSelectedId
+                                    val pinFill = when {
+                                        isSelected -> routeColor
+                                        pin.passed -> inkColor.copy(alpha = 0.45f)
+                                        pin.feasibility == FeasibilityRating.AT_RISK -> crimsonColor
+                                        pin.feasibility == FeasibilityRating.TIGHT -> ochreColor
+                                        else -> pineColor
+                                    }
+                                    val outerRadius = if (isSelected) 24f else 19f
+                                    if (isSelected) {
+                                        drawCircle(color = routeColor.copy(alpha = 0.22f), radius = 34f, center = pos)
+                                    }
+                                    drawCircle(color = cardBg, radius = outerRadius + 3.5f, center = pos)
+                                    drawCircle(color = pinFill, radius = outerRadius, center = pos)
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        pin.number.toString(),
+                                        pos.x,
+                                        pos.y - textHalfOffset,
+                                        pinNumberPaint
+                                    )
+                                }
+                            }
+                        }
                     }
-                    drawMajorRoadNetwork(
-                        roads = activeRoads,
-                        zoom = zoom,
-                        palette = roadPalette,
-                        project = ::project,
-                        avoidPoints = avoidLabelPoints
-                    )
-                }
+            )
 
-                // Draw course polyline with crisp paper halo + terracotta ink ribbon
-                val routePath = Path()
-                val projectedRoute = ArrayList<Pair<RoutePoint, Offset>>(routePoints.size)
-                routePoints.forEachIndexed { idx, pt ->
-                    val o = project(pt.lat, pt.lng)
-                    projectedRoute.add(pt to o)
-                    if (idx == 0) routePath.moveTo(o.x, o.y) else routePath.lineTo(o.x, o.y)
-                }
-                lastProjectedRoute = projectedRoute
-                drawPath(
-                    path = routePath,
-                    color = routeHalo.copy(alpha = 0.90f),
-                    style = Stroke(width = 13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            // Dedicated lightweight overlay for animated runner pulse (only composed when runnerPosition != null)
+            if (runnerPosition != null && projectionBounds != null) {
+                RunnerPulseOverlay(
+                    bounds = projectionBounds,
+                    runnerPosition = runnerPosition,
+                    zoom = zoom,
+                    pan = pan,
+                    routeColor = routeColor,
+                    cardBg = cardBg,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(18.dp))
                 )
-                drawPath(
-                    path = routePath,
-                    color = routeColor,
-                    style = Stroke(width = 6.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-
-                // Start & Finish badges
-                val startPt = project(routePoints.first().lat, routePoints.first().lng)
-                val finishPt = project(routePoints.last().lat, routePoints.last().lng)
-                drawCircle(color = pineColor, radius = 9f, center = startPt)
-                drawCircle(color = cardBg, radius = 4f, center = startPt)
-                drawCircle(color = inkColor, radius = 10f, center = finishPt)
-                drawCircle(color = cardBg, radius = 4.5f, center = finishPt)
-
-                // Spectator transfer dashed arcs between consecutive viewing spots
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                for (i in 1 until pinPositions.size) {
-                    val prevPos = pinPositions[i - 1].second
-                    val currPos = pinPositions[i].second
-                    val currPin = pinPositions[i].first
-                    val arcColor = when (currPin.feasibility) {
-                        FeasibilityRating.COMFORTABLE -> transferColor
-                        FeasibilityRating.TIGHT -> ochreColor
-                        FeasibilityRating.AT_RISK -> crimsonColor
-                    }
-                    val mid = Offset((prevPos.x + currPos.x) / 2f, (prevPos.y + currPos.y) / 2f)
-                    val dx = currPos.x - prevPos.x
-                    val dy = currPos.y - prevPos.y
-                    val control = Offset(mid.x - dy * 0.14f, mid.y + dx * 0.14f)
-                    val transferPath = Path().apply {
-                        moveTo(prevPos.x, prevPos.y)
-                        quadraticTo(control.x, control.y, currPos.x, currPos.y)
-                    }
-                    drawPath(
-                        path = transferPath,
-                        color = arcColor.copy(alpha = 0.72f),
-                        style = Stroke(width = 3.5f, pathEffect = dashEffect, cap = StrokeCap.Round)
-                    )
-                }
-
-                // Draw numbered viewing spot medallions
-                val textPaint = android.graphics.Paint().apply {
-                    isAntiAlias = true
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    textSize = 26f
-                    isFakeBoldText = true
-                }
-
-                pinPositions.forEach { (pin, pos) ->
-                    val isSelected = pin.id == selectedSpotId
-                    val pinFill = when {
-                        isSelected -> routeColor
-                        pin.passed -> inkColor.copy(alpha = 0.45f)
-                        pin.feasibility == FeasibilityRating.AT_RISK -> crimsonColor
-                        pin.feasibility == FeasibilityRating.TIGHT -> ochreColor
-                        else -> pineColor
-                    }
-                    val outerRadius = if (isSelected) 24f else 19f
-                    if (isSelected) {
-                        drawCircle(color = routeColor.copy(alpha = 0.22f), radius = 34f, center = pos)
-                    }
-                    drawCircle(color = cardBg, radius = outerRadius + 3.5f, center = pos)
-                    drawCircle(color = pinFill, radius = outerRadius, center = pos)
-
-                    textPaint.color = cardBg.toArgb()
-                    val textY = pos.y - (textPaint.descent() + textPaint.ascent()) / 2f
-                    drawContext.canvas.nativeCanvas.drawText(
-                        pin.number.toString(),
-                        pos.x,
-                        textY,
-                        textPaint
-                    )
-                }
-
-                // Draw live / preview runner marker with animated pulse
-                if (runnerOffset != null) {
-                    drawCircle(
-                        color = routeColor.copy(alpha = pulseAlpha),
-                        radius = pulseRadius,
-                        center = runnerOffset
-                    )
-                    drawCircle(color = cardBg, radius = 12f, center = runnerOffset)
-                    drawCircle(color = routeColor, radius = 8.5f, center = runnerOffset)
-                }
             }
 
             // Editorial Map Legend pill (top-start)
@@ -551,97 +604,121 @@ fun EditorialCourseMap(
                 )
             }
 
-            // Bottom bar: OSM attribution / long-press hint (start) + zoom controls (end)
-            val showBottomCaption = activeRoads.isNotEmpty() || (interactive && onCourseLongPress != null)
-            if (showBottomCaption || interactive) {
-                Row(
+            // Bottom overlays: zoom controls above a dedicated lower-right © OpenStreetMap pill,
+            // with the long-press hint in its own separate lower-left pill so OSM attribution is never cut off.
+            val showLongPressHint = interactive && onCourseLongPress != null
+            val showOsmAttribution = activeRoads.isNotEmpty()
+            if (interactive || showLongPressHint || showOsmAttribution) {
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (showBottomCaption) {
-                        Surface(
-                            color = cardBg.copy(alpha = 0.88f),
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .padding(end = 8.dp)
-                                .testTag("map_osm_attribution")
-                        ) {
-                            val osmText = stringResource(R.string.map_osm_attribution)
-                            val hintText = stringResource(R.string.map_long_press_hint)
-                            val caption = when {
-                                activeRoads.isNotEmpty() && interactive && onCourseLongPress != null -> "$hintText · $osmText"
-                                activeRoads.isNotEmpty() -> osmText
-                                else -> hintText
-                            }
-                            Text(
-                                text = caption,
-                                style = MilepostTextStyles.TelemetrySmall,
-                                color = colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    } else {
-                        Box(Modifier.size(1.dp))
-                    }
-
                     if (interactive) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = cardBg.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (zoom > 1.05f || pan != Offset.Zero) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = cardBg.copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (zoom > 1.05f || pan != Offset.Zero) {
+                                        IconButton(
+                                            onClick = {
+                                                zoom = 1f
+                                                pan = Offset.Zero
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("map_reset_zoom_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MyLocation,
+                                                contentDescription = stringResource(R.string.map_reset_zoom),
+                                                tint = colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                     IconButton(
-                                        onClick = {
-                                            zoom = 1f
-                                            pan = Offset.Zero
-                                        },
+                                        onClick = { updateZoom(zoom / 1.45f) },
+                                        enabled = zoom > 1.02f,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("map_reset_zoom_button")
+                                            .testTag("map_zoom_out_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.MyLocation,
-                                            contentDescription = stringResource(R.string.map_reset_zoom),
-                                            tint = colorScheme.primary,
+                                            imageVector = Icons.Filled.Remove,
+                                            contentDescription = stringResource(R.string.map_zoom_out),
+                                            tint = if (zoom > 1.02f) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { updateZoom(zoom * 1.45f) },
+                                        enabled = zoom < 3.75f,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("map_zoom_in_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = stringResource(R.string.map_zoom_in),
+                                            tint = if (zoom < 3.75f) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
-                                IconButton(
-                                    onClick = { updateZoom(zoom / 1.45f) },
-                                    enabled = zoom > 1.02f,
+                            }
+                        }
+                    }
+
+                    if (showLongPressHint || showOsmAttribution) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            if (showLongPressHint) {
+                                Surface(
+                                    color = cardBg.copy(alpha = 0.88f),
+                                    shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("map_zoom_out_button")
+                                        .weight(1f, fill = false)
+                                        .padding(end = if (showOsmAttribution) 8.dp else 0.dp)
+                                        .testTag("map_long_press_hint")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Remove,
-                                        contentDescription = stringResource(R.string.map_zoom_out),
-                                        tint = if (zoom > 1.02f) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                                        modifier = Modifier.size(18.dp)
+                                    Text(
+                                        text = stringResource(R.string.map_long_press_hint),
+                                        style = MilepostTextStyles.TelemetrySmall,
+                                        color = colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
-                                IconButton(
-                                    onClick = { updateZoom(zoom * 1.45f) },
-                                    enabled = zoom < 3.75f,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("map_zoom_in_button")
+                            } else {
+                                Box(Modifier.size(1.dp))
+                            }
+
+                            if (showOsmAttribution) {
+                                Surface(
+                                    color = cardBg.copy(alpha = 0.88f),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("map_osm_attribution")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Add,
-                                        contentDescription = stringResource(R.string.map_zoom_in),
-                                        tint = if (zoom < 3.75f) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                                        modifier = Modifier.size(18.dp)
+                                    Text(
+                                        text = stringResource(R.string.map_osm_attribution),
+                                        style = MilepostTextStyles.TelemetrySmall,
+                                        color = colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }
@@ -650,6 +727,62 @@ fun EditorialCourseMap(
                 }
             }
         }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGraticule(gridColor: Color) {
+    val gridStep = 56f
+    var gx = gridStep
+    while (gx < size.width) {
+        drawLine(gridColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+        gx += gridStep
+    }
+    var gy = gridStep
+    while (gy < size.height) {
+        drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+        gy += gridStep
+    }
+}
+
+@Composable
+private fun RunnerPulseOverlay(
+    bounds: MapProjectionBounds,
+    runnerPosition: RoutePoint,
+    zoom: Float,
+    pan: Offset,
+    routeColor: Color,
+    cardBg: Color,
+    modifier: Modifier = Modifier
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "runnerPulse")
+    val pulseRadius by pulseTransition.animateFloat(
+        initialValue = 12f,
+        targetValue = 28f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "runnerPulseRadius"
+    )
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "runnerPulseAlpha"
+    )
+
+    Canvas(modifier = modifier) {
+        val pos = bounds.project(runnerPosition.lat, runnerPosition.lng, size, zoom, pan)
+        drawCircle(
+            color = routeColor.copy(alpha = pulseAlpha),
+            radius = pulseRadius,
+            center = pos
+        )
+        drawCircle(color = cardBg, radius = 12f, center = pos)
+        drawCircle(color = routeColor, radius = 8.5f, center = pos)
     }
 }
 

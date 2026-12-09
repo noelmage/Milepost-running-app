@@ -38,6 +38,8 @@ import com.example.viewmodel.RaceDayViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val ROUTE_PLANS_HUB = "plans_hub"
 private const val ROUTE_CREATE_PLAN = "create_plan"
@@ -58,7 +60,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MilepostRootApp() {
     val auth = Firebase.auth
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val authFlow = remember(auth) { auth.authStateFlow() }
+    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
     if (user == null) {
@@ -87,10 +90,12 @@ private fun AuthenticatedMilepostNav(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     LaunchedEffect(currentUserId) {
-        if (PendingSplitQueue.get(context).splits.value.any {
-                it.userId == currentUserId && it.state == SplitSyncState.WAITING
-            }) {
-            SplitSyncWorker.schedule(context, currentUserId)
+        withContext(Dispatchers.IO) {
+            if (PendingSplitQueue.get(context).splits.value.any {
+                    it.userId == currentUserId && it.state == SplitSyncState.WAITING
+                }) {
+                SplitSyncWorker.schedule(context, currentUserId)
+            }
         }
     }
 

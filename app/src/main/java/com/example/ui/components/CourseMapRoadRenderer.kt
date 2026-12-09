@@ -4,6 +4,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -31,6 +32,57 @@ internal data class RoadMapPalette(
     val streetHalo: Color
 )
 
+internal class RoadLabelPaints(palette: RoadMapPalette) {
+    private val boldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+
+    val shieldTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 21f
+        typeface = boldTypeface
+        color = palette.shieldText.toArgb()
+    }
+    val shieldFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = palette.shieldFill.toArgb()
+    }
+    val shieldBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+        color = palette.shieldBorder.toArgb()
+    }
+    val streetTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 21f
+        typeface = boldTypeface
+        color = palette.streetText.toArgb()
+    }
+    val streetHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 21f
+        typeface = boldTypeface
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+        strokeJoin = Paint.Join.ROUND
+        color = palette.streetHalo.toArgb()
+    }
+}
+
+internal data class PlacedRoadLabel(
+    val text: String,
+    val isShield: Boolean,
+    val anchorX: Float,
+    val baselineY: Float,
+    val pillRect: RectF?
+)
+
+internal data class PreparedRoadLayer(
+    val secondaryPath: Path?,
+    val primaryPath: Path?,
+    val trunkPath: Path?,
+    val motorwayPath: Path?,
+    val labels: List<PlacedRoadLabel>
+)
+
 private data class RoadLabelCandidate(
     val text: String,
     val isShield: Boolean,
@@ -39,42 +91,55 @@ private data class RoadLabelCandidate(
     val anchor: Offset
 )
 
-internal fun DrawScope.drawMajorRoadNetwork(
+/**
+ * Projects and merges all visible road segments into at most 4 batch Paths (one per road class)
+ * and resolves collision-free labels once per camera/data change so draw frames stay lightweight.
+ */
+internal fun prepareMajorRoadLayer(
     roads: List<MajorRoadSegment>,
+    size: Size,
     zoom: Float,
-    palette: RoadMapPalette,
+    paints: RoadLabelPaints,
     project: (lat: Double, lng: Double) -> Offset,
     avoidPoints: List<Offset>
-) {
-    if (roads.isEmpty()) return
+): PreparedRoadLayer? {
+    if (roads.isEmpty() || size.width <= 0f || size.height <= 0f) return null
 
-    val widthScale = 1f + (zoom - 1f) * 0.35f
     val margin = 32f
     val minX = -margin
     val maxX = size.width + margin
     val minY = -margin
     val maxY = size.height + margin
 
-    val secondaryPaths = ArrayList<Path>()
-    val primaryPaths = ArrayList<Path>()
-    val trunkPaths = ArrayList<Path>()
-    val motorwayPaths = ArrayList<Path>()
+    val secondaryPath = Path()
+    val primaryPath = Path()
+    val trunkPath = Path()
+    val motorwayPath = Path()
+    var hasSecondary = false
+    var hasPrimary = false
+    var hasTrunk = false
+    var hasMotorway = false
 
     val bestCandidateByLabel = HashMap<String, RoadLabelCandidate>()
+    val projectedBuffer = ArrayList<Offset>(32)
+
+    val safeLeft = 56f
+    val safeRight = size.width - 56f
+    val safeTop = 76f
+    val safeBottom = size.height - 54f
 
     for (segment in roads) {
         if (segment.points.size < 2) continue
 
-        // Project points and check viewport overlap in a single pass
         var segMinX = Float.POSITIVE_INFINITY
         var segMaxX = Float.NEGATIVE_INFINITY
         var segMinY = Float.POSITIVE_INFINITY
         var segMaxY = Float.NEGATIVE_INFINITY
 
-        val projected = ArrayList<Offset>(segment.points.size)
+        projectedBuffer.clear()
         for (pt in segment.points) {
             val o = project(pt.lat, pt.lng)
-            projected.add(o)
+            projectedBuffer.add(o)
             if (o.x < segMinX) segMinX = o.x
             if (o.x > segMaxX) segMaxX = o.x
             if (o.y < segMinY) segMinY = o.y
@@ -85,27 +150,37 @@ internal fun DrawScope.drawMajorRoadNetwork(
             continue
         }
 
-        val path = Path()
+        val targetPath = when (segment.roadClass) {
+            RoadClass.SECONDARY -> {
+                hasSecondary = true
+                secondaryPath
+            }
+            RoadClass.PRIMARY -> {
+                hasPrimary = true
+                primaryPath
+            }
+            RoadClass.TRUNK -> {
+                hasTrunk = true
+                trunkPath
+            }
+            RoadClass.MOTORWAY -> {
+                hasMotorway = true
+                motorwayPath
+            }
+        }
+
         var totalLength = 0f
-        for (i in projected.indices) {
-            val o = projected[i]
+        for (i in projectedBuffer.indices) {
+            val o = projectedBuffer[i]
             if (i == 0) {
-                path.moveTo(o.x, o.y)
+                targetPath.moveTo(o.x, o.y)
             } else {
-                path.lineTo(o.x, o.y)
-                val prev = projected[i - 1]
+                targetPath.lineTo(o.x, o.y)
+                val prev = projectedBuffer[i - 1]
                 totalLength += hypot(o.x - prev.x, o.y - prev.y)
             }
         }
 
-        when (segment.roadClass) {
-            RoadClass.SECONDARY -> secondaryPaths.add(path)
-            RoadClass.PRIMARY -> primaryPaths.add(path)
-            RoadClass.TRUNK -> trunkPaths.add(path)
-            RoadClass.MOTORWAY -> motorwayPaths.add(path)
-        }
-
-        // Gather label candidate if segment is reasonably long on screen
         val minLengthForLabel = when (segment.roadClass) {
             RoadClass.MOTORWAY -> 55f
             RoadClass.TRUNK -> 65f
@@ -115,12 +190,7 @@ internal fun DrawScope.drawMajorRoadNetwork(
         if (totalLength >= minLengthForLabel) {
             val (labelText, isShield) = pickLabel(segment)
             if (labelText.isNotEmpty()) {
-                val anchor = midpointAlongPolyline(projected, totalLength)
-                // Keep labels inside safe inner frame away from top/bottom overlays
-                val safeLeft = 56f
-                val safeRight = size.width - 56f
-                val safeTop = 76f
-                val safeBottom = size.height - 54f
+                val anchor = midpointAlongPolyline(projectedBuffer, totalLength)
                 if (anchor.x in safeLeft..safeRight && anchor.y in safeTop..safeBottom) {
                     val key = labelText.uppercase()
                     val existing = bestCandidateByLabel[key]
@@ -142,53 +212,91 @@ internal fun DrawScope.drawMajorRoadNetwork(
         }
     }
 
-    // 1. Secondary roads (refined hairline arterials)
-    val secondaryStroke = Stroke(
-        width = 2.0f * widthScale,
-        cap = StrokeCap.Round,
-        join = StrokeJoin.Round
-    )
-    for (p in secondaryPaths) {
-        drawPath(path = p, color = palette.secondaryStroke, style = secondaryStroke)
-    }
-
-    // 2. Primary roads (casing pass then fill pass for seamless intersections)
-    val primaryCasingStroke = Stroke(width = 4.6f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val primaryFillStroke = Stroke(width = 2.6f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    for (p in primaryPaths) {
-        drawPath(path = p, color = palette.primaryCasing, style = primaryCasingStroke)
-    }
-    for (p in primaryPaths) {
-        drawPath(path = p, color = palette.primaryCore, style = primaryFillStroke)
-    }
-
-    // 3. Trunk highways
-    val trunkCasingStroke = Stroke(width = 6.2f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val trunkFillStroke = Stroke(width = 3.8f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    for (p in trunkPaths) {
-        drawPath(path = p, color = palette.trunkCasing, style = trunkCasingStroke)
-    }
-    for (p in trunkPaths) {
-        drawPath(path = p, color = palette.trunkCore, style = trunkFillStroke)
-    }
-
-    // 4. Motorways / Interstates
-    val motorwayCasingStroke = Stroke(width = 7.8f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val motorwayFillStroke = Stroke(width = 4.8f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    for (p in motorwayPaths) {
-        drawPath(path = p, color = palette.motorwayCasing, style = motorwayCasingStroke)
-    }
-    for (p in motorwayPaths) {
-        drawPath(path = p, color = palette.motorwayCore, style = motorwayFillStroke)
-    }
-
-    // 5. Collision-free highway shields & major street names
-    drawRoadLabels(
+    val maxLabels = if (size.minDimension < 560f) 6 else (10 + ((zoom - 1f) * 3f).toInt().coerceAtLeast(0))
+    val placedLabels = resolveRoadLabels(
         candidates = bestCandidateByLabel.values.toList(),
-        palette = palette,
+        paints = paints,
         avoidPoints = avoidPoints,
-        maxLabels = if (size.minDimension < 560f) 6 else (10 + ((zoom - 1f) * 3f).toInt().coerceAtLeast(0))
+        maxLabels = maxLabels
     )
+
+    return PreparedRoadLayer(
+        secondaryPath = if (hasSecondary) secondaryPath else null,
+        primaryPath = if (hasPrimary) primaryPath else null,
+        trunkPath = if (hasTrunk) trunkPath else null,
+        motorwayPath = if (hasMotorway) motorwayPath else null,
+        labels = placedLabels
+    )
+}
+
+internal fun DrawScope.drawPreparedRoadLayer(
+    layer: PreparedRoadLayer,
+    zoom: Float,
+    palette: RoadMapPalette,
+    paints: RoadLabelPaints
+) {
+    val widthScale = 1f + (zoom - 1f) * 0.35f
+
+    layer.secondaryPath?.let { path ->
+        drawPath(
+            path = path,
+            color = palette.secondaryStroke,
+            style = Stroke(width = 2.0f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+
+    layer.primaryPath?.let { path ->
+        drawPath(
+            path = path,
+            color = palette.primaryCasing,
+            style = Stroke(width = 4.6f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = path,
+            color = palette.primaryCore,
+            style = Stroke(width = 2.6f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+
+    layer.trunkPath?.let { path ->
+        drawPath(
+            path = path,
+            color = palette.trunkCasing,
+            style = Stroke(width = 6.2f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = path,
+            color = palette.trunkCore,
+            style = Stroke(width = 3.8f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+
+    layer.motorwayPath?.let { path ->
+        drawPath(
+            path = path,
+            color = palette.motorwayCasing,
+            style = Stroke(width = 7.8f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = path,
+            color = palette.motorwayCore,
+            style = Stroke(width = 4.8f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+
+    if (layer.labels.isNotEmpty()) {
+        val canvas = drawContext.canvas.nativeCanvas
+        for (label in layer.labels) {
+            if (label.isShield && label.pillRect != null) {
+                canvas.drawRoundRect(label.pillRect, 9f, 9f, paints.shieldFillPaint)
+                canvas.drawRoundRect(label.pillRect, 9f, 9f, paints.shieldBorderPaint)
+                canvas.drawText(label.text, label.anchorX, label.baselineY, paints.shieldTextPaint)
+            } else {
+                canvas.drawText(label.text, label.anchorX, label.baselineY, paints.streetHaloPaint)
+                canvas.drawText(label.text, label.anchorX, label.baselineY, paints.streetTextPaint)
+            }
+        }
+    }
 }
 
 private fun pickLabel(segment: MajorRoadSegment): Pair<String, Boolean> {
@@ -238,13 +346,13 @@ private fun midpointAlongPolyline(points: List<Offset>, totalLength: Float): Off
     return points[points.size / 2]
 }
 
-private fun DrawScope.drawRoadLabels(
+private fun resolveRoadLabels(
     candidates: List<RoadLabelCandidate>,
-    palette: RoadMapPalette,
+    paints: RoadLabelPaints,
     avoidPoints: List<Offset>,
     maxLabels: Int
-) {
-    if (candidates.isEmpty() || maxLabels <= 0) return
+): List<PlacedRoadLabel> {
+    if (candidates.isEmpty() || maxLabels <= 0) return emptyList()
 
     val sorted = candidates.sortedWith(
         compareByDescending<RoadLabelCandidate> { it.priority }
@@ -252,49 +360,17 @@ private fun DrawScope.drawRoadLabels(
             .thenByDescending { it.screenLength }
     )
 
-    val shieldTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        textSize = 21f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        color = palette.shieldText.toArgb()
-    }
-    val shieldFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = palette.shieldFill.toArgb()
-    }
-    val shieldBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2.2f
-        color = palette.shieldBorder.toArgb()
-    }
-    val streetTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        textSize = 21f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        color = palette.streetText.toArgb()
-    }
-    val streetHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        textSize = 21f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        style = Paint.Style.STROKE
-        strokeWidth = 6f
-        strokeJoin = Paint.Join.ROUND
-        color = palette.streetHalo.toArgb()
-    }
-
     val placedRects = ArrayList<RectF>(maxLabels)
-    val canvas = drawContext.canvas.nativeCanvas
+    val placedLabels = ArrayList<PlacedRoadLabel>(maxLabels)
 
     for (candidate in sorted) {
         if (placedRects.size >= maxLabels) break
 
-        // Stay clear of viewing spot pins and runner badge
         if (avoidPoints.any { hypot(it.x - candidate.anchor.x, it.y - candidate.anchor.y) < 54f }) {
             continue
         }
 
-        val paint = if (candidate.isShield) shieldTextPaint else streetTextPaint
+        val paint = if (candidate.isShield) paints.shieldTextPaint else paints.streetTextPaint
         val textWidth = paint.measureText(candidate.text)
         val padH = if (candidate.isShield) 12f else 6f
         val boxHalfW = textWidth / 2f + padH
@@ -312,21 +388,27 @@ private fun DrawScope.drawRoadLabels(
         }
 
         placedRects.add(collisionRect)
-
         val baselineY = candidate.anchor.y - (paint.descent() + paint.ascent()) / 2f
-        if (candidate.isShield) {
-            val pillRect = RectF(
+        val pillRect = if (candidate.isShield) {
+            RectF(
                 candidate.anchor.x - boxHalfW,
                 candidate.anchor.y - boxHalfH,
                 candidate.anchor.x + boxHalfW,
                 candidate.anchor.y + boxHalfH
             )
-            canvas.drawRoundRect(pillRect, 9f, 9f, shieldFillPaint)
-            canvas.drawRoundRect(pillRect, 9f, 9f, shieldBorderPaint)
-            canvas.drawText(candidate.text, candidate.anchor.x, baselineY, shieldTextPaint)
         } else {
-            canvas.drawText(candidate.text, candidate.anchor.x, baselineY, streetHaloPaint)
-            canvas.drawText(candidate.text, candidate.anchor.x, baselineY, streetTextPaint)
+            null
         }
+        placedLabels.add(
+            PlacedRoadLabel(
+                text = candidate.text,
+                isShield = candidate.isShield,
+                anchorX = candidate.anchor.x,
+                baselineY = baselineY,
+                pillRect = pillRect
+            )
+        )
     }
+
+    return placedLabels
 }
