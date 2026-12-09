@@ -296,18 +296,26 @@ function createMilepostHandlers({
 
   async function logSplitCheckIn(request) {
     const uid = requireUser(request);
-    const { planId, splitId, distanceKm, elapsedSeconds, note } = request.data ?? {};
+    const { planId, splitId, distanceKm, elapsedSeconds, note, observedAtEpochMillis, expectedAuthorUid } = request.data ?? {};
+    if (expectedAuthorUid !== undefined && expectedAuthorUid !== uid) {
+      throw new HttpsError("unauthenticated", "Sign in with the account that recorded this split.");
+    }
+    const receivedAt = Math.max(1, clock());
     requireValid(
       typeof planId === "string" && ID_PATTERN.test(planId) &&
       typeof splitId === "string" && ID_PATTERN.test(splitId) &&
       inRange(distanceKm, 0.1, 100) && Number.isInteger(elapsedSeconds) &&
-      inRange(elapsedSeconds, 1, 43200) && isText(note, 0, 160),
+      inRange(elapsedSeconds, 1, 43200) && isText(note, 0, 160) &&
+      (observedAtEpochMillis === undefined ||
+        (Number.isSafeInteger(observedAtEpochMillis) && inRange(observedAtEpochMillis, 1, receivedAt + 300_000))),
       "Check the split details and try again."
     );
 
     const planRef = db.collection("cheerPlans").doc(planId);
     const splitRef = planRef.collection("splits").doc(splitId);
-    const estimatedStartMillis = Math.max(1, clock() - elapsedSeconds * 1000);
+    const receiptRef = planRef.collection("splitReceipts").doc(splitId);
+    const observationTime = Math.min(observedAtEpochMillis ?? receivedAt, receivedAt);
+    const estimatedStartMillis = Math.max(1, observationTime - elapsedSeconds * 1000);
     return db.runTransaction(async (transaction) => {
       const plan = (await transaction.get(planRef)).data();
       if (!plan?.memberUids.includes(uid)) {
@@ -320,6 +328,11 @@ function createMilepostHandlers({
       if (previousSplit) {
         throw new HttpsError("already-exists", "This split could not be saved. Try again.");
       }
+      const receipt = (await transaction.get(receiptRef)).data();
+      if (receipt) {
+        if (receipt.recordedByUid === uid) return { removed: true };
+        throw new HttpsError("already-exists", "This split could not be saved. Try again.");
+      }
       if (plan.raceStatus === "FINISHED") {
         throw new HttpsError("failed-precondition", "This race is finished.");
       }
@@ -328,8 +341,11 @@ function createMilepostHandlers({
       const startedRace = plan.raceStatus === "PLANNED";
       transaction.create(splitRef, {
         distanceKm, elapsedSeconds, note, recordedByUid: uid,
+        ...(observedAtEpochMillis === undefined ? {} : { observedAtEpochMillis: observationTime }),
         recordedByName: verifiedAuthorName, verifiedAuthorName, startedRace, createdAt: serverTimestamp(),
       });
+      // Keep retries from recreating a split after a crew member has removed it.
+      transaction.create(receiptRef, { recordedByUid: uid });
       if (startedRace) {
         transaction.update(planRef, {
           raceStatus: "LIVE",

@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -24,6 +25,9 @@ import androidx.navigation.navArgument
 import com.example.auth.authStateFlow
 import com.example.auth.signOutUser
 import com.example.data.MilepostRepository
+import com.example.data.PendingSplitQueue
+import com.example.data.SplitSyncState
+import com.example.data.SplitSyncWorker
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CreatePlanScreen
 import com.example.ui.screens.PlansHubScreen
@@ -82,6 +86,13 @@ private fun AuthenticatedMilepostNav(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    LaunchedEffect(currentUserId) {
+        if (PendingSplitQueue.get(context).splits.value.any {
+                it.userId == currentUserId && it.state == SplitSyncState.WAITING
+            }) {
+            SplitSyncWorker.schedule(context, currentUserId)
+        }
+    }
 
     val plansViewModel: PlansHubViewModel = viewModel(
         key = "plans_$currentUserId",
@@ -139,7 +150,13 @@ private fun AuthenticatedMilepostNav(
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY])
                         val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                        RaceDayViewModel(MilepostRepository(db), planId, currentUserId)
+                        RaceDayViewModel(
+                            MilepostRepository(db),
+                            PendingSplitQueue.get(app),
+                            { SplitSyncWorker.schedule(app, currentUserId, newlyQueued = true) },
+                            planId,
+                            currentUserId
+                        )
                     }
                 }
             )

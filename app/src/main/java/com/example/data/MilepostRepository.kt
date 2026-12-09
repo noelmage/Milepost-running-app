@@ -374,33 +374,20 @@ class MilepostRepository(
         }
     }
 
-    suspend fun logSplitCheckIn(
-        planId: String,
-        distanceKm: Double,
-        elapsedSeconds: Int,
-        note: String
-    ): Result<Boolean> {
-        return try {
-            requireUserId()
-            require(distanceKm in 0.1..100.0) { "Split distance must be between 0.1 and 100 km." }
-            require(elapsedSeconds in 1..43200) { "Elapsed time must be between 1 second and 12 hours." }
-            val splitId = db.collection("cheerPlans").document(planId).collection("splits").document().id
-            val result = functions.getHttpsCallable("logSplitCheckIn").call(
-                mapOf(
-                    "planId" to planId,
-                    "splitId" to splitId,
-                    "distanceKm" to distanceKm,
-                    "elapsedSeconds" to elapsedSeconds,
-                    "note" to note.trim().take(160)
-                )
-            ).await()
-            Result.success((result.data as? Map<*, *>)?.get("startedRace") == true)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, FirestoreArea.SPLITS)
-            Result.failure(e)
-        }
+    internal suspend fun syncSplit(split: PendingSplit): Boolean {
+        check(requireUserId() == split.userId)
+        val result = functions.getHttpsCallable("logSplitCheckIn").call(
+            mapOf(
+                "planId" to split.planId,
+                "splitId" to split.id,
+                "distanceKm" to split.distanceKm,
+                "elapsedSeconds" to split.elapsedSeconds,
+                "note" to split.note,
+                "observedAtEpochMillis" to split.observedAtEpochMillis,
+                "expectedAuthorUid" to split.userId
+            )
+        ).await()
+        return (result.data as? Map<*, *>)?.get("removed") == true
     }
 
     suspend fun deleteSplitCheckIn(planId: String, splitId: String): Result<Unit> {

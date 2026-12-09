@@ -3,6 +3,9 @@ package com.example.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MilepostRepository
+import com.example.data.PendingSplit
+import com.example.data.PendingSplitQueue
+import com.example.data.SplitSyncState
 import com.example.data.unwrapFirestoreError
 import com.example.domain.CandidateSpot
 import com.example.domain.CheerPlan
@@ -11,6 +14,7 @@ import com.example.domain.CourseSource
 import com.example.domain.CrewMember
 import com.example.domain.CrewStatus
 import com.example.domain.LiveRaceTelemetry
+import com.example.domain.mergeRaceSplits
 import com.example.domain.PaceProjectionEngine
 import com.example.domain.PresetMarathonCourses
 import com.example.domain.RaceStatus
@@ -22,6 +26,7 @@ import com.example.domain.UiState
 import com.example.domain.ViewingSpot
 import com.example.domain.ViewingSpotOptimizer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.math.roundToInt
 
 data class RaceDayBundle(
@@ -38,6 +44,10 @@ data class RaceDayBundle(
     val routePoints: List<RoutePoint>,
     val schedule: List<ComputedSpotSchedule>,
     val splits: List<SplitCheckIn>,
+    val pendingSplitIds: Set<String>,
+    val rejectedSplits: List<SplitCheckIn>,
+    val raceStartEpochMillis: Long,
+    val provisionalStart: Boolean,
     val crew: List<CrewMember>,
     val telemetry: LiveRaceTelemetry,
     val currentUserId: String,
@@ -47,8 +57,10 @@ data class RaceDayBundle(
     val isFinished: Boolean get() = plan.parsedRaceStatus() == RaceStatus.FINISHED
 }
 
-class RaceDayViewModel(
+class RaceDayViewModel internal constructor(
     private val repository: MilepostRepository,
+    private val splitQueue: PendingSplitQueue,
+    private val scheduleSplitSync: () -> Unit,
     private val planId: String,
     private val currentUserId: String
 ) : ViewModel() {
@@ -75,30 +87,46 @@ class RaceDayViewModel(
     val uiState: StateFlow<UiState<RaceDayBundle>> = combine(
         repository.observePlan(planId),
         repository.observeSpots(planId),
-        repository.observeSplits(planId),
+        combine(repository.observeSplits(planId), splitQueue.splits) { shared, local ->
+            shared to local.filter { it.planId == planId && it.userId == currentUserId }
+        },
         repository.observeCrew(planId),
         combine(clockTicker, _previewElapsedSeconds) { now, preview -> now to preview }
-    ) { plan, spots, splits, crew, (nowMillis, previewSec) ->
+    ) { plan, spots, (sharedSplits, localSplits), crew, (nowMillis, previewSec) ->
         if (plan == null) {
             UiState.Error("This cheer plan is no longer available.")
         } else {
             val routePoints = plan.resolvedRoutePoints()
             val status = plan.parsedRaceStatus()
+            val sharedIds = sharedSplits.mapTo(mutableSetOf()) { it.id }
+            if (status != RaceStatus.PLANNED) {
+                val confirmed = localSplits.filter { it.state == SplitSyncState.SENT && it.id in sharedIds }
+                if (confirmed.isNotEmpty()) splitQueue.remove(confirmed.mapTo(mutableSetOf()) { it.id })
+            }
+            val observations = localSplits.filter { it.state != SplitSyncState.REJECTED }
+            val unsynced = observations.filterNot { it.id in sharedIds }
+            val splits = mergeRaceSplits(sharedSplits, unsynced.map(PendingSplit::toSplit))
+            val firstLocal = observations.minByOrNull { it.observedAtEpochMillis }
+                ?.takeIf { status == RaceStatus.PLANNED }
+            val start = firstLocal?.let {
+                (it.observedAtEpochMillis - it.elapsedSeconds * 1000L).coerceAtLeast(1L)
+            } ?: plan.waveStartEpochMillis
+            val projectionPlan = if (firstLocal != null) plan.copy(waveStartEpochMillis = start) else plan
             val liveElapsed = when (status) {
-                RaceStatus.LIVE -> ((nowMillis - plan.waveStartEpochMillis) / 1000L).toInt().coerceAtLeast(0)
+                RaceStatus.LIVE -> ((nowMillis - start) / 1000L).toInt().coerceAtLeast(0)
                 RaceStatus.FINISHED -> splits.maxOfOrNull { it.elapsedSeconds }
                     ?: (plan.totalDistanceKm * plan.targetPaceSecPerKm).toInt()
-                RaceStatus.PLANNED -> 0
+                RaceStatus.PLANNED -> if (firstLocal == null) 0 else ((nowMillis - start) / 1000L).toInt().coerceAtLeast(0)
             }
             val effectiveElapsed = previewSec ?: liveElapsed
             val schedule = PaceProjectionEngine.computeSchedule(
-                plan = plan,
+                plan = projectionPlan,
                 spots = spots,
                 splits = splits,
                 effectiveElapsedSeconds = effectiveElapsed
             )
             val telemetry = PaceProjectionEngine.computeTelemetry(
-                plan = plan,
+                plan = projectionPlan,
                 schedule = schedule,
                 splits = splits,
                 routePoints = routePoints,
@@ -111,6 +139,10 @@ class RaceDayViewModel(
                     routePoints = routePoints,
                     schedule = schedule,
                     splits = splits,
+                    pendingSplitIds = unsynced.mapTo(mutableSetOf()) { it.id },
+                    rejectedSplits = localSplits.filter { it.state == SplitSyncState.REJECTED }.map(PendingSplit::toSplit),
+                    raceStartEpochMillis = start,
+                    provisionalStart = firstLocal != null,
                     crew = crew,
                     telemetry = telemetry,
                     currentUserId = currentUserId,
@@ -309,64 +341,57 @@ class RaceDayViewModel(
     }
 
     fun logSplit(distanceKm: Double, elapsedSeconds: Int, note: String) {
-        if (_isBusy.value) return
+        queueSplit(distanceKm, elapsedSeconds, note, System.currentTimeMillis())
+    }
+
+    fun logRunnerPassedSpot(spot: ViewingSpot) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        val now = System.currentTimeMillis()
+        val distance = spot.distanceKm.coerceAtLeast(0.1)
+        val elapsed = if (current.plan.parsedRaceStatus() == RaceStatus.LIVE || current.provisionalStart) {
+            ((now - current.raceStartEpochMillis) / 1000L).coerceIn(1L, 43200L).toInt()
+        } else {
+            (distance * current.plan.targetPaceSecPerKm).roundToInt()
+        }
+        queueSplit(distance, elapsed, "Spotted passing ${spot.name}", now)
+    }
+
+    private fun queueSplit(distanceKm: Double, elapsedSeconds: Int, note: String, observedAt: Long) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value || current.isFinished) return
+        if (distanceKm !in 0.1..100.0) {
+            _snackbarMessage.value = "Split distance must be between 0.1 and 100 km."
+            return
+        }
+        _isBusy.value = true
         viewModelScope.launch {
-            _isBusy.value = true
-            val res = repository.logSplitCheckIn(
-                planId = planId,
-                distanceKm = distanceKm,
-                elapsedSeconds = elapsedSeconds.coerceIn(1, 43200),
-                note = note
-            )
-            _isBusy.value = false
-            res.fold(
-                onSuccess = { startedClock ->
-                    if (startedClock) _previewElapsedSeconds.value = null
-                    _snackbarMessage.value = if (startedClock) {
-                        "Split logged & race clock started from estimated start time!"
-                    } else {
-                        "Split logged! All future viewing ETAs updated."
-                    }
-                },
-                onFailure = { _snackbarMessage.value = it.message ?: "Could not save split check-in." }
-            )
+            try {
+                splitQueue.add(PendingSplit(
+                    id = UUID.randomUUID().toString(),
+                    userId = currentUserId,
+                    planId = planId,
+                    distanceKm = distanceKm,
+                    elapsedSeconds = elapsedSeconds.coerceIn(1, 43200),
+                    note = note.trim().take(160),
+                    observedAtEpochMillis = observedAt
+                ))
+                _previewElapsedSeconds.value = null
+                _snackbarMessage.value = "Split saved on this phone. ETAs updated."
+                scheduleSplitSync()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                _snackbarMessage.value = "Could not save or schedule this split."
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
-    fun logRunnerPassedSpot(spot: ViewingSpot, elapsedSeconds: Int) {
-        if (_isBusy.value) return
-        val current = (uiState.value as? UiState.Success)?.data
-        val safeDistanceKm = spot.distanceKm.coerceAtLeast(0.2)
-        val targetPaceSecPerKm = current?.plan?.targetPaceSecPerKm ?: 300
-        val resolvedElapsed = if (elapsedSeconds > 0) {
-            elapsedSeconds.coerceIn(1, 43200)
-        } else {
-            (safeDistanceKm * targetPaceSecPerKm).roundToInt().coerceIn(1, 43200)
-        }
-
-        viewModelScope.launch {
-            _isBusy.value = true
-            val res = repository.logSplitCheckIn(
-                planId = planId,
-                distanceKm = safeDistanceKm,
-                elapsedSeconds = resolvedElapsed,
-                note = "Spotted passing ${spot.name}"
-            )
-            _isBusy.value = false
-            res.fold(
-                onSuccess = { startedClock ->
-                    if (startedClock) _previewElapsedSeconds.value = null
-                    _snackbarMessage.value = if (startedClock) {
-                        "Race clock started from est. start time · Logged ${spot.name}!"
-                    } else {
-                        "Logged runner passing ${spot.name}! Downstream ETAs updated."
-                    }
-                },
-                onFailure = {
-                    _snackbarMessage.value = it.message ?: "Could not log spot split."
-                }
-            )
-        }
+    fun dismissRejectedSplit(splitId: String) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (current.rejectedSplits.none { it.id == splitId }) return
+        viewModelScope.launch { splitQueue.remove(setOf(splitId)) }
     }
 
     fun deleteSplit(splitId: String) {

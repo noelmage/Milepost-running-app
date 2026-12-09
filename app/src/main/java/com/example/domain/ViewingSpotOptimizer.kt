@@ -201,6 +201,17 @@ object ViewingSpotOptimizer {
     }
 }
 
+private val splitOrder = compareBy<SplitCheckIn> { it.distanceKm }.thenBy { it.observationEpochMillis() }
+
+internal fun mergeRaceSplits(shared: List<SplitCheckIn>, queued: List<SplitCheckIn>): List<SplitCheckIn> =
+    (shared + queued).distinctBy { it.id }.sortedWith(splitOrder)
+
+private fun SplitCheckIn.projectionEpochMillis(plan: CheerPlan): Long =
+    observedAtEpochMillis.takeIf { it > 0 } ?: (plan.waveStartEpochMillis + elapsedSeconds * 1000L)
+
+private fun elapsedAt(plan: CheerPlan, epochMillis: Long): Int =
+    ((epochMillis - plan.waveStartEpochMillis) / 1000L).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+
 object PaceProjectionEngine {
 
     /**
@@ -213,7 +224,7 @@ object PaceProjectionEngine {
     ): Int {
         val validSplits = splits
             .filter { it.distanceKm >= 1.0 && it.elapsedSeconds > 0 }
-            .sortedBy { it.distanceKm }
+            .sortedWith(splitOrder)
 
         if (validSplits.isEmpty()) return targetPaceSecPerKm
 
@@ -248,7 +259,7 @@ object PaceProjectionEngine {
         effectiveElapsedSeconds: Int
     ): List<ComputedSpotSchedule> {
         val sortedSpots = spots.sortedWith(compareBy<ViewingSpot> { it.distanceKm }.thenBy { it.orderIndex })
-        val validSplits = splits.filter { it.distanceKm > 0.0 }.sortedBy { it.distanceKm }
+        val validSplits = splits.filter { it.distanceKm > 0.0 }.sortedWith(splitOrder)
         val latestSplit = validSplits.lastOrNull()
         val projectedPace = computeProjectedPaceSecPerKm(plan.targetPaceSecPerKm, validSplits)
         val travelMode = plan.parsedTravelMode()
@@ -258,16 +269,15 @@ object PaceProjectionEngine {
         var prevSpot: ViewingSpot? = null
 
         return sortedSpots.mapIndexed { idx, spot ->
-            val runnerElapsedSec = if (latestSplit != null && spot.distanceKm > latestSplit.distanceKm) {
+            val etaEpoch = if (latestSplit != null && spot.distanceKm > latestSplit.distanceKm) {
                 val remainingKm = spot.distanceKm - latestSplit.distanceKm
-                latestSplit.elapsedSeconds + (remainingKm * projectedPace).roundToInt()
+                latestSplit.projectionEpochMillis(plan) + (remainingKm * projectedPace).roundToInt() * 1000L
             } else if (latestSplit != null && kotlin.math.abs(spot.distanceKm - latestSplit.distanceKm) < 0.15) {
-                latestSplit.elapsedSeconds
+                latestSplit.projectionEpochMillis(plan)
             } else {
-                (spot.distanceKm * projectedPace).roundToInt()
+                plan.waveStartEpochMillis + (spot.distanceKm * projectedPace).roundToInt() * 1000L
             }
-
-            val etaEpoch = plan.waveStartEpochMillis + runnerElapsedSec * 1000L
+            val runnerElapsedSec = elapsedAt(plan, etaEpoch)
 
             val priorSpot = prevSpot
             val transfer = if (idx == 0 || priorSpot == null) {
@@ -330,15 +340,16 @@ object PaceProjectionEngine {
         effectiveElapsedSeconds: Int,
         previewModeActive: Boolean
     ): LiveRaceTelemetry {
-        val validSplits = splits.filter { it.distanceKm > 0.0 }.sortedBy { it.distanceKm }
+        val validSplits = splits.filter { it.distanceKm > 0.0 }.sortedWith(splitOrder)
         val latestSplit = validSplits.lastOrNull()
+        val latestElapsed = latestSplit?.let { elapsedAt(plan, it.projectionEpochMillis(plan)) } ?: 0
         val projectedPace = computeProjectedPaceSecPerKm(plan.targetPaceSecPerKm, validSplits)
         val paceDelta = projectedPace - plan.targetPaceSecPerKm
 
         val estimatedKm = when {
             effectiveElapsedSeconds <= 0 -> 0.0
-            latestSplit != null && effectiveElapsedSeconds >= latestSplit.elapsedSeconds -> {
-                val extraSec = effectiveElapsedSeconds - latestSplit.elapsedSeconds
+            latestSplit != null && effectiveElapsedSeconds >= latestElapsed -> {
+                val extraSec = effectiveElapsedSeconds - latestElapsed
                 (latestSplit.distanceKm + extraSec.toDouble() / projectedPace).coerceIn(0.0, plan.totalDistanceKm)
             }
             else -> {
@@ -347,7 +358,7 @@ object PaceProjectionEngine {
         }
 
         val projectedFinishSec = if (latestSplit != null) {
-            latestSplit.elapsedSeconds +
+            latestElapsed +
                 ((plan.totalDistanceKm - latestSplit.distanceKm).coerceAtLeast(0.0) * projectedPace).roundToInt()
         } else {
             (plan.totalDistanceKm * projectedPace).roundToInt()

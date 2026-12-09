@@ -194,11 +194,15 @@ data class SplitCheckIn(
     @DocumentId val id: String = "",
     val distanceKm: Double = 0.0,
     val elapsedSeconds: Int = 0,
+    val observedAtEpochMillis: Long = 0L,
     val recordedByUid: String = "",
     val verifiedAuthorName: String = "",
     val note: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
-)
+) {
+    fun observationEpochMillis(): Long = observedAtEpochMillis.takeIf { it > 0 }
+        ?: createdAt?.toDate()?.time ?: 0L
+}
 
 @Keep
 @IgnoreExtraProperties

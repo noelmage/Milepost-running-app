@@ -364,13 +364,9 @@ fun RaceDayCommandScreen(
                             }
                         }
 
-                        val clockRunning = data.plan.parsedRaceStatus() == RaceStatus.LIVE ||
-                            data.telemetry.effectiveElapsedSeconds > 0
+                        val clockRunning = data.plan.parsedRaceStatus() == RaceStatus.LIVE || data.provisionalStart
                         val onQuickJustPassed: (ComputedSpotSchedule) -> Unit = { spotSchedule ->
-                            viewModel.logRunnerPassedSpot(
-                                spotSchedule.spot,
-                                data.telemetry.effectiveElapsedSeconds
-                            )
+                            viewModel.logRunnerPassedSpot(spotSchedule.spot)
                         }
                         val onDropSpotOnMap: ((RoutePoint) -> Unit)? = if (!data.isFinished) {
                             { snapped ->
@@ -386,6 +382,20 @@ fun RaceDayCommandScreen(
                                 OfflineRaceDayBanner(
                                     roadsCachedOnDisk = roadsCachedOnDisk,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                            }
+                            if (data.pendingSplitIds.isNotEmpty()) {
+                                Text(
+                                    "Split estimates updated on this phone. Waiting to sync with your crew.",
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (data.rejectedSplits.isNotEmpty() && activeTab != RaceDayTab.CREW.ordinal) {
+                                Text(
+                                    "Some splits could not be shared. See the crew tab.",
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall
                                 )
                             }
 
@@ -510,6 +520,7 @@ fun RaceDayCommandScreen(
                                                 showSplitSheet = true
                                             },
                                             onDeleteSplit = viewModel::deleteSplit,
+                                            onDismissRejectedSplit = viewModel::dismissRejectedSplit,
                                             onUpdateMyCrew = { spotId, status, note ->
                                                 val spotName = data.schedule.firstOrNull { it.spot.id == spotId }?.spot?.name.orEmpty()
                                                 viewModel.checkInToSpot(spotId, spotName, status, note)
@@ -707,6 +718,7 @@ private fun ItineraryPane(
                 abs(split.distanceKm - item.spot.distanceKm) < 0.08
             }
             val canUndoSplit = matchingSplit != null &&
+                matchingSplit.id !in bundle.pendingSplitIds &&
                 (bundle.isOrganizer || matchingSplit.recordedByUid == bundle.currentUserId)
             ViewingSpotGuidebookCard(
                 index = idx,
@@ -780,7 +792,7 @@ private fun LiveTelemetryHeaderCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Wave ${RaceFormatters.formatClockTime(bundle.plan.waveStartEpochMillis)} · Est. ${RaceFormatters.formatDistanceValue(t.estimatedDistanceKm, bundle.plan.useMiles)} / ${RaceFormatters.formatDistanceValue(bundle.plan.totalDistanceKm, bundle.plan.useMiles)}",
+                            text = "Wave ${RaceFormatters.formatClockTime(bundle.raceStartEpochMillis)} · Est. ${RaceFormatters.formatDistanceValue(t.estimatedDistanceKm, bundle.plan.useMiles)} / ${RaceFormatters.formatDistanceValue(bundle.plan.totalDistanceKm, bundle.plan.useMiles)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -894,7 +906,7 @@ private fun LiveTelemetryHeaderCard(
                         Text("Log Split")
                     }
 
-                    if (status == RaceStatus.PLANNED) {
+                    if (status == RaceStatus.PLANNED && !bundle.provisionalStart) {
                         OutlinedButton(
                             onClick = onStartRace,
                             enabled = !isBusy,
@@ -1310,6 +1322,7 @@ private fun FullMapTabPane(
                 abs(split.distanceKm - activeSpot.spot.distanceKm) < 0.08
             }
             val canUndoSplit = matchingSplit != null &&
+                matchingSplit.id !in bundle.pendingSplitIds &&
                 (bundle.isOrganizer || matchingSplit.recordedByUid == bundle.currentUserId)
 
             Surface(
@@ -1405,6 +1418,7 @@ private fun CrewAndSplitsPane(
     onRemoveCrewMember: (String) -> Unit,
     onOpenSplitSheet: () -> Unit,
     onDeleteSplit: (String) -> Unit,
+    onDismissRejectedSplit: (String) -> Unit,
     onUpdateMyCrew: (spotId: String, status: CrewStatus, note: String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1660,7 +1674,22 @@ private fun CrewAndSplitsPane(
             }
         }
 
-        if (bundle.splits.isEmpty()) {
+        itemsIndexed(bundle.rejectedSplits, key = { _, split -> split.id }) { _, split ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${RaceFormatters.formatDistance(split.distanceKm, bundle.plan.useMiles)} split · Could not share",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                TextButton(onClick = { onDismissRejectedSplit(split.id) }) { Text("Dismiss") }
+            }
+        }
+
+        if (bundle.splits.isEmpty() && bundle.rejectedSplits.isEmpty()) {
             item {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1677,6 +1706,7 @@ private fun CrewAndSplitsPane(
             }
         } else {
             itemsIndexed(bundle.splits, key = { _, s -> s.id }) { _, split ->
+                val isPending = split.id in bundle.pendingSplitIds
                 val splitPace = if (split.distanceKm > 0.1) {
                     (split.elapsedSeconds / split.distanceKm).roundToInt()
                 } else {
@@ -1700,8 +1730,9 @@ private fun CrewAndSplitsPane(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Avg ${RaceFormatters.formatPace(splitPace, bundle.plan.useMiles)} · " +
-                                    "Logged by ${split.verifiedAuthorName.ifBlank { "Unverified crew member" }}",
+                                text = if (isPending) "Saved on this phone · waiting to sync" else
+                                    "Avg ${RaceFormatters.formatPace(splitPace, bundle.plan.useMiles)} · " +
+                                        "Logged by ${split.verifiedAuthorName.ifBlank { "Unverified crew member" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1709,7 +1740,7 @@ private fun CrewAndSplitsPane(
                                 Text(split.note, style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                        if (split.recordedByUid == bundle.currentUserId || bundle.isOrganizer) {
+                        if (!isPending && (split.recordedByUid == bundle.currentUserId || bundle.isOrganizer)) {
                             IconButton(onClick = { onDeleteSplit(split.id) }) {
                                 Icon(
                                     Icons.Filled.DeleteOutline,

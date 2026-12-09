@@ -234,6 +234,44 @@ test("the first split starts a planned race and subsequent splits preserve its s
   assert.equal(documents.get(planPath + "/splits/second-split").recordedByUid, "organizer");
 });
 
+test("delayed sightings use their observation time and retries cannot recreate or reset a split", async () => {
+  const { documents, handlers, advance } = setup();
+  const planPath = "cheerPlans/plan-one";
+  const observedAtEpochMillis = 1_800_000_000_000;
+  advance(observedAtEpochMillis + 30 * 60 * 1000);
+  documents.set(planPath, {
+    memberUids: ["organizer", "supporter"], raceStatus: "PLANNED",
+    waveStartEpochMillis: observedAtEpochMillis,
+  });
+  const first = {
+    planId: "plan-one", splitId: "offline-first", distanceKm: 10, elapsedSeconds: 3600,
+    note: "", observedAtEpochMillis, expectedAuthorUid: "supporter",
+  };
+  const path = planPath + "/splits/" + first.splitId;
+  await assert.rejects(handlers.logSplitCheckIn(call("organizer", first)), { code: "unauthenticated" });
+  assert.deepEqual(await handlers.logSplitCheckIn(call("supporter", first)), { startedRace: true });
+  const locked = documents.get(planPath);
+  assert.equal(locked.waveStartEpochMillis, observedAtEpochMillis - 3_600_000);
+  const saved = documents.get(path);
+  assert.equal(saved.observedAtEpochMillis, observedAtEpochMillis);
+  assert.equal(saved.createdAt, observedAtEpochMillis + 30 * 60 * 1000);
+
+  advance(60_000);
+  const retry = { ...first, observedAtEpochMillis: observedAtEpochMillis + 1000, elapsedSeconds: 3500 };
+  assert.deepEqual(await handlers.logSplitCheckIn(call("supporter", retry)), { startedRace: true });
+  assert.equal(documents.get(path), saved);
+  const laterUpload = {
+    ...first, splitId: "offline-second", expectedAuthorUid: "organizer",
+    observedAtEpochMillis: observedAtEpochMillis - 120_000,
+  };
+  assert.deepEqual(await handlers.logSplitCheckIn(call("organizer", laterUpload)), { startedRace: false });
+  assert.equal(documents.get(planPath), locked);
+  documents.delete(path);
+  assert.deepEqual(await handlers.logSplitCheckIn(call("supporter", first)), { removed: true });
+  assert.equal(documents.has(path), false);
+  assert.equal(documents.get(planPath), locked);
+});
+
 test("organizer deletion immediately retires the plan and retries incomplete cleanup", async () => {
   const { documents, handlers, failNextPurge } = setup();
   const path = "cheerPlans/plan-one";
