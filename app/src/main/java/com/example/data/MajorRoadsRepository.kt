@@ -94,8 +94,7 @@ object MajorRoadsRepository {
 
     private val overpassEndpoints = listOf(
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-        "https://overpass-api.de/api/interpreter",
-        "https://overpass.private.coffee/api/interpreter"
+        "https://overpass-api.de/api/interpreter"
     )
 
     private val memoryCache = ConcurrentHashMap<String, List<MajorRoadSegment>>()
@@ -269,11 +268,12 @@ object MajorRoadsRepository {
             val code = connection.responseCode
             if (code in 200..299) {
                 val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                if (body.isBlank()) {
-                    Log.w(TAG, "Overpass endpoint $endpoint returned empty body")
+                val trimmed = body.trimStart()
+                if (trimmed.isEmpty() || !trimmed.startsWith("{")) {
+                    Log.w(TAG, "Overpass endpoint $endpoint returned non-JSON response")
                     null
                 } else {
-                    parseOverpassResponse(body)
+                    parseOverpassResponse(trimmed)
                 }
             } else {
                 Log.w(TAG, "Overpass endpoint $endpoint returned HTTP $code")

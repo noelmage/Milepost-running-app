@@ -10,21 +10,28 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +45,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,12 +60,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MajorRoadsRepository
@@ -66,6 +78,8 @@ import com.example.domain.FeasibilityRating
 import com.example.domain.RoutePoint
 import com.example.domain.ViewingSpot
 import com.example.ui.theme.MilepostTextStyles
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -88,6 +102,7 @@ fun EditorialCourseMap(
     runnerPosition: RoutePoint? = null,
     selectedSpotId: String? = null,
     interactive: Boolean = true,
+    allowUnzoomedPan: Boolean = false,
     showMajorRoadsByDefault: Boolean = true,
     onSpotSelected: ((String) -> Unit)? = null,
     onCourseLongPress: ((RoutePoint) -> Unit)? = null
@@ -123,10 +138,42 @@ fun EditorialCourseMap(
 
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var lastPinOffsets by remember { mutableStateOf<List<Pair<String, Offset>>>(emptyList()) }
     var lastProjectedRoute by remember { mutableStateOf<List<Pair<RoutePoint, Offset>>>(emptyList()) }
     var showRoads by remember(showMajorRoadsByDefault) { mutableStateOf(showMajorRoadsByDefault) }
     var retryCounter by remember { mutableIntStateOf(0) }
+
+    val latestOnSpotSelected by rememberUpdatedState(onSpotSelected)
+    val latestOnCourseLongPress by rememberUpdatedState(onCourseLongPress)
+
+    fun clampPan(raw: Offset, targetZoom: Float): Offset {
+        if (targetZoom <= 1.02f && !allowUnzoomedPan) return Offset.Zero
+        val maxPanX = maxOf(140f, canvasSize.width * 0.45f * targetZoom)
+        val maxPanY = maxOf(140f, canvasSize.height * 0.45f * targetZoom)
+        return Offset(
+            x = raw.x.coerceIn(-maxPanX, maxPanX),
+            y = raw.y.coerceIn(-maxPanY, maxPanY)
+        )
+    }
+
+    fun updateZoom(nextZoomRaw: Float, focalPoint: Offset? = null) {
+        val prevZoom = zoom
+        val nextZoom = nextZoomRaw.coerceIn(1f, 3.8f)
+        zoom = nextZoom
+        if (nextZoom <= 1.02f) {
+            pan = if (allowUnzoomedPan) clampPan(pan, nextZoom) else Offset.Zero
+        } else if (focalPoint != null && canvasSize.width > 0 && canvasSize.height > 0) {
+            val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
+            val ratio = nextZoom / prevZoom
+            val offsetFromCenter = focalPoint - center
+            val nextPan = (pan - offsetFromCenter) * ratio + offsetFromCenter
+            pan = clampPan(nextPan, nextZoom)
+        } else {
+            val ratio = nextZoom / prevZoom
+            pan = clampPan(pan * ratio, nextZoom)
+        }
+    }
 
     val roadBbox = remember(routePoints, spots) {
         MajorRoadsRepository.computeBoundingBox(
@@ -147,6 +194,11 @@ fun EditorialCourseMap(
         if (!showRoads) return@LaunchedEffect
         val forceRefresh = retryCounter > 0
         if (!forceRefresh && roadsState is MajorRoadsState.Loaded) return@LaunchedEffect
+
+        // Debounce network fetches briefly when rapidly browsing preset courses
+        if (!forceRefresh && !MajorRoadsRepository.isCachedOnDisk(context.applicationContext, bbox)) {
+            delay(350L)
+        }
 
         roadsState = MajorRoadsState.Loading
         val loaded = MajorRoadsRepository.loadMajorRoads(
@@ -192,37 +244,73 @@ fun EditorialCourseMap(
 
     val gestureModifier = if (interactive) {
         Modifier
-            .pointerInput(Unit) {
-                detectTransformGestures { _, panChange, zoomChange, _ ->
-                    val nextZoom = (zoom * zoomChange).coerceIn(1f, 3.8f)
-                    zoom = nextZoom
-                    pan = if (nextZoom <= 1.02f) {
-                        Offset.Zero
-                    } else {
-                        val maxOffset = 360f * (nextZoom - 1f)
-                        Offset(
-                            x = (pan.x + panChange.x).coerceIn(-maxOffset, maxOffset),
-                            y = (pan.y + panChange.y).coerceIn(-maxOffset, maxOffset)
-                        )
-                    }
+            .pointerInput(allowUnzoomedPan) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var pastSlop = false
+                    var totalPan = Offset.Zero
+                    var totalZoom = 1f
+                    val touchSlop = viewConfiguration.touchSlop
+
+                    do {
+                        val event = awaitPointerEvent()
+                        if (event.changes.any { it.isConsumed }) break
+
+                        val pointerCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        val shouldHandle = pointerCount >= 2 || zoom > 1.02f || allowUnzoomedPan
+
+                        if (!pastSlop) {
+                            totalZoom *= zoomChange
+                            totalPan += panChange
+                            val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                            val zoomMotion = abs(1f - totalZoom) * centroidSize
+                            val panMotion = totalPan.getDistance()
+                            if (zoomMotion > touchSlop || (shouldHandle && panMotion > touchSlop)) {
+                                pastSlop = true
+                            }
+                        }
+
+                        if (pastSlop && shouldHandle) {
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                val nextZoom = (zoom * zoomChange).coerceIn(1f, 3.8f)
+                                zoom = nextZoom
+                                pan = clampPan(pan + panChange, nextZoom)
+                            }
+                            event.changes.forEach { change ->
+                                if (change.positionChanged()) {
+                                    change.consume()
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             }
-            .pointerInput(spots, onSpotSelected, onCourseLongPress) {
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { tapOffset ->
-                        if (onSpotSelected == null) return@detectTapGestures
+                        val callback = latestOnSpotSelected ?: return@detectTapGestures
                         val hit = lastPinOffsets.minByOrNull { (_, pos) ->
                             hypot((pos.x - tapOffset.x).toDouble(), (pos.y - tapOffset.y).toDouble())
                         }
                         if (hit != null) {
                             val dist = hypot((hit.second.x - tapOffset.x).toDouble(), (hit.second.y - tapOffset.y).toDouble())
                             if (dist <= 64.0) {
-                                onSpotSelected(hit.first)
+                                callback(hit.first)
                             }
                         }
                     },
+                    onDoubleTap = { tapOffset ->
+                        if (zoom > 1.35f) {
+                            zoom = 1f
+                            pan = Offset.Zero
+                        } else {
+                            updateZoom(2.2f, focalPoint = tapOffset)
+                        }
+                    },
                     onLongPress = { pressOffset ->
-                        val callback = onCourseLongPress ?: return@detectTapGestures
+                        val callback = latestOnCourseLongPress ?: return@detectTapGestures
                         val snapped = snapOffsetToRoute(pressOffset, lastProjectedRoute)
                         if (snapped != null) {
                             callback(snapped)
@@ -245,6 +333,7 @@ fun EditorialCourseMap(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(18.dp))
+                    .onSizeChanged { canvasSize = it }
                     .then(gestureModifier)
             ) {
                 // Subtle cartographic parchment graticule lines
@@ -462,56 +551,101 @@ fun EditorialCourseMap(
                 )
             }
 
-            // Bottom-start caption: OSM attribution and/or long-press drop hint
-            if (activeRoads.isNotEmpty() || (interactive && onCourseLongPress != null)) {
-                Surface(
-                    color = cardBg.copy(alpha = 0.86f),
-                    shape = RoundedCornerShape(999.dp),
+            // Bottom bar: OSM attribution / long-press hint (start) + zoom controls (end)
+            val showBottomCaption = activeRoads.isNotEmpty() || (interactive && onCourseLongPress != null)
+            if (showBottomCaption || interactive) {
+                Row(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                        .testTag("map_osm_attribution")
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    val osmText = stringResource(R.string.map_osm_attribution)
-                    val hintText = stringResource(R.string.map_long_press_hint)
-                    val caption = when {
-                        activeRoads.isNotEmpty() && interactive && onCourseLongPress != null -> "$hintText · $osmText"
-                        activeRoads.isNotEmpty() -> osmText
-                        else -> hintText
+                    if (showBottomCaption) {
+                        Surface(
+                            color = cardBg.copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(end = 8.dp)
+                                .testTag("map_osm_attribution")
+                        ) {
+                            val osmText = stringResource(R.string.map_osm_attribution)
+                            val hintText = stringResource(R.string.map_long_press_hint)
+                            val caption = when {
+                                activeRoads.isNotEmpty() && interactive && onCourseLongPress != null -> "$hintText · $osmText"
+                                activeRoads.isNotEmpty() -> osmText
+                                else -> hintText
+                            }
+                            Text(
+                                text = caption,
+                                style = MilepostTextStyles.TelemetrySmall,
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        Box(Modifier.size(1.dp))
                     }
-                    Text(
-                        text = caption,
-                        style = MilepostTextStyles.TelemetrySmall,
-                        color = colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
 
-            // Reset zoom button when zoomed in
-            if (interactive && (zoom > 1.05f || pan != Offset.Zero)) {
-                Surface(
-                    shape = CircleShape,
-                    color = cardBg.copy(alpha = 0.95f),
-                    border = BorderStroke(1.dp, colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(10.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            zoom = 1f
-                            pan = Offset.Zero
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("map_reset_zoom_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MyLocation,
-                            contentDescription = stringResource(R.string.map_reset_zoom),
-                            tint = colorScheme.onSurface
-                        )
+                    if (interactive) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = cardBg.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (zoom > 1.05f || pan != Offset.Zero) {
+                                    IconButton(
+                                        onClick = {
+                                            zoom = 1f
+                                            pan = Offset.Zero
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("map_reset_zoom_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MyLocation,
+                                            contentDescription = stringResource(R.string.map_reset_zoom),
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { updateZoom(zoom / 1.45f) },
+                                    enabled = zoom > 1.02f,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("map_zoom_out_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Remove,
+                                        contentDescription = stringResource(R.string.map_zoom_out),
+                                        tint = if (zoom > 1.02f) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { updateZoom(zoom * 1.45f) },
+                                    enabled = zoom < 3.75f,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("map_zoom_in_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = stringResource(R.string.map_zoom_in),
+                                        tint = if (zoom < 3.75f) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

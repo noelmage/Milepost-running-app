@@ -9,9 +9,12 @@
     <string name="map_roads_toggle_hide">Hide major roads</string>
     <string name="map_roads_toggle_show">Show major roads</string>
     <string name="map_reset_zoom">Reset map zoom</string>
+    <string name="map_zoom_in">Zoom in map</string>
+    <string name="map_zoom_out">Zoom out map</string>
     <string name="map_osm_attribution">© OpenStreetMap</string>
     <string name="map_long_press_hint">Long-press route to pin a spot</string>
     <string name="just_passed_here">Just Passed</string>
+    <string name="log_split_at_spot">Log Split at Spot</string>
     <string name="offline_banner_title">Offline Race-Day Mode</string>
     <string name="offline_banner_subtitle">Showing cached plan &amp; roads. Changes will sync automatically when signal returns.</string>
     <string name="alerts_channel_name">Race-Day Spotting Alerts</string>

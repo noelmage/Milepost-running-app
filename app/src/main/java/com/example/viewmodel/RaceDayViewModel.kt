@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 data class RaceDayBundle(
     val plan: CheerPlan,
@@ -166,6 +167,20 @@ class RaceDayViewModel(
         }
     }
 
+    fun reopenRace() {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _previewElapsedSeconds.value = null
+            val res = repository.updateRaceStatus(planId = planId, newStatus = RaceStatus.LIVE)
+            _isBusy.value = false
+            res.fold(
+                onSuccess = { _snackbarMessage.value = "Race reopened! Live clock and edits resumed." },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not reopen race." }
+            )
+        }
+    }
+
     fun updatePlanDetails(
         raceName: String,
         runnerName: String,
@@ -294,17 +309,37 @@ class RaceDayViewModel(
     }
 
     fun logSplit(distanceKm: Double, elapsedSeconds: Int, note: String) {
+        val current = (uiState.value as? UiState.Success)?.data
+        val wasPlanned = current?.plan?.parsedRaceStatus() == RaceStatus.PLANNED
+        val safeElapsed = elapsedSeconds.coerceIn(1, 43200)
         viewModelScope.launch {
             _isBusy.value = true
             val res = repository.logSplitCheckIn(
                 planId = planId,
                 distanceKm = distanceKm,
-                elapsedSeconds = elapsedSeconds,
+                elapsedSeconds = safeElapsed,
                 note = note
             )
+            var startedClock = false
+            if (res.isSuccess && wasPlanned) {
+                val estimatedStartMillis = (System.currentTimeMillis() - safeElapsed * 1000L).coerceAtLeast(1L)
+                _previewElapsedSeconds.value = null
+                val startRes = repository.updateRaceStatus(
+                    planId = planId,
+                    newStatus = RaceStatus.LIVE,
+                    waveStartEpochMillis = estimatedStartMillis
+                )
+                startedClock = startRes.isSuccess
+            }
             _isBusy.value = false
             res.fold(
-                onSuccess = { _snackbarMessage.value = "Split logged! All future viewing ETAs updated." },
+                onSuccess = {
+                    _snackbarMessage.value = if (startedClock) {
+                        "Split logged & race clock started from estimated start time!"
+                    } else {
+                        "Split logged! All future viewing ETAs updated."
+                    }
+                },
                 onFailure = { _snackbarMessage.value = it.message ?: "Could not save split check-in." }
             )
         }
@@ -312,19 +347,43 @@ class RaceDayViewModel(
 
     fun logRunnerPassedSpot(spot: ViewingSpot, elapsedSeconds: Int) {
         if (_isBusy.value) return
-        val safeElapsed = elapsedSeconds.coerceAtLeast(60)
+        val current = (uiState.value as? UiState.Success)?.data
+        val wasPlanned = current?.plan?.parsedRaceStatus() == RaceStatus.PLANNED
+        val safeDistanceKm = spot.distanceKm.coerceAtLeast(0.2)
+        val targetPaceSecPerKm = current?.plan?.targetPaceSecPerKm ?: 300
+        val resolvedElapsed = if (elapsedSeconds > 0) {
+            elapsedSeconds.coerceIn(1, 43200)
+        } else {
+            (safeDistanceKm * targetPaceSecPerKm).roundToInt().coerceIn(1, 43200)
+        }
+
         viewModelScope.launch {
             _isBusy.value = true
             val res = repository.logSplitCheckIn(
                 planId = planId,
-                distanceKm = spot.distanceKm.coerceAtLeast(0.2),
-                elapsedSeconds = safeElapsed,
+                distanceKm = safeDistanceKm,
+                elapsedSeconds = resolvedElapsed,
                 note = "Spotted passing ${spot.name}"
             )
+            var startedClock = false
+            if (res.isSuccess && wasPlanned) {
+                val estimatedStartMillis = (System.currentTimeMillis() - resolvedElapsed * 1000L).coerceAtLeast(1L)
+                _previewElapsedSeconds.value = null
+                val startRes = repository.updateRaceStatus(
+                    planId = planId,
+                    newStatus = RaceStatus.LIVE,
+                    waveStartEpochMillis = estimatedStartMillis
+                )
+                startedClock = startRes.isSuccess
+            }
             _isBusy.value = false
             res.fold(
                 onSuccess = {
-                    _snackbarMessage.value = "Logged runner passing ${spot.name}! Downstream ETAs updated."
+                    _snackbarMessage.value = if (startedClock) {
+                        "Race clock started from est. start time · Logged ${spot.name}!"
+                    } else {
+                        "Logged runner passing ${spot.name}! Downstream ETAs updated."
+                    }
                 },
                 onFailure = {
                     _snackbarMessage.value = it.message ?: "Could not log spot split."
@@ -335,8 +394,13 @@ class RaceDayViewModel(
 
     fun deleteSplit(splitId: String) {
         viewModelScope.launch {
+            _isBusy.value = true
             val res = repository.deleteSplitCheckIn(planId, splitId)
-            res.onFailure { _snackbarMessage.value = it.message ?: "Could not delete split." }
+            _isBusy.value = false
+            res.fold(
+                onSuccess = { _snackbarMessage.value = "Split removed. Downstream ETAs updated." },
+                onFailure = { _snackbarMessage.value = it.message ?: "Could not delete split." }
+            )
         }
     }
 

@@ -199,18 +199,40 @@ test("Split creation is server-only and the author and organizer retain undo acc
   await assertSucceeds(aliceDb.doc(secondPath).delete());
 });
 
-test("Finished plans cannot be reopened or get new spots", async () => {
+test("Finished plans block edits until explicitly reopened to LIVE by a member", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   const plan = aliceDb.doc("cheerPlans/plan_done");
   const now = new Date(Date.now() - 5000);
   await testEnv.withSecurityRulesDisabled(async (context) => {
-    await context.firestore().doc(plan.path).set(validPlanPayload(ALICE_UID, "LDN88M", { raceStatus: "LIVE" }));
+    await context.firestore().doc(plan.path).set(
+      validPlanPayload(ALICE_UID, "LDN88M", {
+        raceStatus: "LIVE",
+        memberUids: [ALICE_UID, BOB_UID],
+      })
+    );
   });
   await assertFails(plan.update({ trafficLevel: "GRIDLOCK", updatedAt: now }));
   await assertFails(plan.update({ extraField: "Shadow field", updatedAt: now }));
   await assertFails(plan.update({ raceDateEpochMillis: Date.now(), updatedAt: now }));
   await assertFails(plan.update({ updatedAt: new Date(Date.now() + 60000) }));
+
+  // Finish the race
   await assertSucceeds(plan.update({ raceStatus: "FINISHED", updatedAt: now }));
-  await assertFails(plan.update({ raceStatus: "LIVE", updatedAt: now }));
+
+  // While finished, spot creation, non-LIVE transitions, extra field mutations, and outsider reopens fail
   await assertFails(plan.collection("spots").doc("spot_1").set(validSpotPayload()));
+  await assertFails(plan.update({ raceStatus: "PLANNED", updatedAt: now }));
+  await assertFails(plan.update({ raceStatus: "LIVE", raceName: "Renamed", updatedAt: now }));
+  await assertFails(plan.update({ trafficLevel: "LIGHT", updatedAt: now }));
+  await assertFails(charlieDb.doc(plan.path).update({ raceStatus: "LIVE", updatedAt: now }));
+
+  // A crew member or organizer can explicitly reopen FINISHED -> LIVE
+  await assertSucceeds(bobDb.doc(plan.path).update({ raceStatus: "LIVE", updatedAt: now }));
+
+  // Once reopened to LIVE, normal race-day mutations work again
+  await assertSucceeds(plan.collection("spots").doc("spot_1").set(validSpotPayload()));
+  await assertSucceeds(plan.update({ raceStatus: "FINISHED", updatedAt: now }));
+  await assertSucceeds(plan.update({ raceStatus: "LIVE", updatedAt: now }));
 });

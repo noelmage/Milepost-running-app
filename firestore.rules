@@ -127,33 +127,44 @@ service cloud.firestore {
         incoming().courseSource == existing().courseSource &&
         incoming().presetCourseId == existing().presetCourseId &&
         incoming().totalDistanceKm == existing().totalDistanceKm &&
-        incoming().createdAt == existing().createdAt &&
-        existing().raceStatus != 'FINISHED' && (
-          // Action 1: Organizer updates plan configuration or status
+        incoming().createdAt == existing().createdAt && (
           (
-            request.auth.uid == existing().ownerId &&
-            incoming().memberUids == existing().memberUids &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'raceName', 'runnerName', 'runnerBib', 'waveStartEpochMillis',
-              'targetPaceSecPerKm', 'travelMode', 'trafficLevel',
-              'arrivalBufferMinutes', 'useMiles', 'raceStatus', 'routePoints', 'updatedAt'
-            ])
+            existing().raceStatus != 'FINISHED' && (
+              // Action 1: Organizer updates plan configuration or status
+              (
+                request.auth.uid == existing().ownerId &&
+                incoming().memberUids == existing().memberUids &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'raceName', 'runnerName', 'runnerBib', 'waveStartEpochMillis',
+                  'targetPaceSecPerKm', 'travelMode', 'trafficLevel',
+                  'arrivalBufferMinutes', 'useMiles', 'raceStatus', 'routePoints', 'updatedAt'
+                ])
+              ) ||
+              // Action 2: Crew member updates race status or wave start on race morning
+              (
+                request.auth.uid in existing().memberUids &&
+                incoming().memberUids == existing().memberUids &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'raceStatus', 'waveStartEpochMillis', 'travelMode', 'trafficLevel',
+                  'arrivalBufferMinutes', 'updatedAt'
+                ])
+              ) ||
+              // Action 3: Non-owner supporter leaves the cheer crew
+              (
+                request.auth.uid in existing().memberUids &&
+                request.auth.uid != existing().ownerId &&
+                incoming().memberUids == existing().memberUids.removeAll([request.auth.uid]) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+              )
+            )
           ) ||
-          // Action 2: Crew member updates race status or wave start on race morning
+          // Action 4: Plan member reopens an accidentally finished race back to LIVE
           (
+            existing().raceStatus == 'FINISHED' &&
             request.auth.uid in existing().memberUids &&
             incoming().memberUids == existing().memberUids &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'raceStatus', 'waveStartEpochMillis', 'travelMode', 'trafficLevel',
-              'arrivalBufferMinutes', 'updatedAt'
-            ])
-          ) ||
-          // Action 3: Non-owner supporter leaves the cheer crew
-          (
-            request.auth.uid in existing().memberUids &&
-            request.auth.uid != existing().ownerId &&
-            incoming().memberUids == existing().memberUids.removeAll([request.auth.uid]) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            incoming().raceStatus == 'LIVE' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['raceStatus', 'updatedAt'])
           )
         );
 

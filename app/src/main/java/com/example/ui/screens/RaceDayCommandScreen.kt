@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -96,6 +97,7 @@ import com.example.domain.CrewStatus
 import com.example.domain.RaceFormatters
 import com.example.domain.RaceStatus
 import com.example.domain.RoutePoint
+import com.example.domain.SplitCheckIn
 import com.example.domain.UiState
 import com.example.domain.ViewingSpot
 import com.example.ui.components.EditorialCourseMap
@@ -107,6 +109,7 @@ import com.example.ui.components.MilepostMedallion
 import com.example.ui.theme.MilepostTextStyles
 import com.example.viewmodel.RaceDayBundle
 import com.example.viewmodel.RaceDayViewModel
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -134,6 +137,7 @@ fun RaceDayCommandScreen(
 
     var showSplitSheet by remember { mutableStateOf(false) }
     var splitSheetDefaultKm by remember { mutableStateOf<Double?>(null) }
+    var splitSheetDefaultElapsedSeconds by remember { mutableStateOf<Int?>(null) }
     var showReoptimizeSheet by remember { mutableStateOf(false) }
     var showAddSpotSheet by remember { mutableStateOf(false) }
     var droppedSpotDistanceKm by remember { mutableStateOf<Double?>(null) }
@@ -360,14 +364,13 @@ fun RaceDayCommandScreen(
                             }
                         }
 
-                        val onQuickJustPassed: (ViewingSpot) -> Unit = { spot ->
-                            val isLive = data.plan.parsedRaceStatus() == RaceStatus.LIVE
-                            if (isLive || data.telemetry.effectiveElapsedSeconds >= 60) {
-                                viewModel.logRunnerPassedSpot(spot, data.telemetry.effectiveElapsedSeconds)
-                            } else {
-                                splitSheetDefaultKm = spot.distanceKm
-                                showSplitSheet = true
-                            }
+                        val clockRunning = data.plan.parsedRaceStatus() == RaceStatus.LIVE ||
+                            data.telemetry.effectiveElapsedSeconds > 0
+                        val onQuickJustPassed: (ComputedSpotSchedule) -> Unit = { spotSchedule ->
+                            viewModel.logRunnerPassedSpot(
+                                spotSchedule.spot,
+                                data.telemetry.effectiveElapsedSeconds
+                            )
                         }
                         val onDropSpotOnMap: ((RoutePoint) -> Unit)? = if (!data.isFinished) {
                             { snapped ->
@@ -402,13 +405,17 @@ fun RaceDayCommandScreen(
                                                         mapPins = mapPins,
                                                         selectedSpotId = selectedSpotId,
                                                         includeInlineMap = false,
+                                                        clockRunning = clockRunning,
                                                         isBusy = isBusy,
                                                         onSelectSpot = viewModel::selectSpot,
+                                                        onDropSpotOnMap = onDropSpotOnMap,
                                                         onStartRace = viewModel::startRaceNow,
                                                         onFinishRace = viewModel::markRaceFinished,
+                                                        onReopenRace = viewModel::reopenRace,
                                                         onScrubPreview = viewModel::setPreviewElapsedSeconds,
                                                         onOpenSplitSheet = {
                                                             splitSheetDefaultKm = null
+                                                            splitSheetDefaultElapsedSeconds = null
                                                             showSplitSheet = true
                                                         },
                                                         onOpenReoptimize = { showReoptimizeSheet = true },
@@ -418,7 +425,8 @@ fun RaceDayCommandScreen(
                                                         },
                                                         onRemoveSpot = viewModel::removeSpot,
                                                         onCheckInSpot = viewModel::toggleItineraryCheckIn,
-                                                        onJustPassedSpot = onQuickJustPassed
+                                                        onJustPassedSpot = onQuickJustPassed,
+                                                        onDeleteSplit = viewModel::deleteSplit
                                                     )
                                                 }
                                                 Column(
@@ -433,6 +441,7 @@ fun RaceDayCommandScreen(
                                                         runnerPosition = data.telemetry.runnerPosition,
                                                         selectedSpotId = selectedSpotId,
                                                         interactive = true,
+                                                        allowUnzoomedPan = true,
                                                         onSpotSelected = viewModel::selectSpot,
                                                         onCourseLongPress = onDropSpotOnMap,
                                                         modifier = Modifier.fillMaxSize()
@@ -445,13 +454,17 @@ fun RaceDayCommandScreen(
                                                 mapPins = mapPins,
                                                 selectedSpotId = selectedSpotId,
                                                 includeInlineMap = true,
+                                                clockRunning = clockRunning,
                                                 isBusy = isBusy,
                                                 onSelectSpot = viewModel::selectSpot,
+                                                onDropSpotOnMap = onDropSpotOnMap,
                                                 onStartRace = viewModel::startRaceNow,
                                                 onFinishRace = viewModel::markRaceFinished,
+                                                onReopenRace = viewModel::reopenRace,
                                                 onScrubPreview = viewModel::setPreviewElapsedSeconds,
                                                 onOpenSplitSheet = {
                                                     splitSheetDefaultKm = null
+                                                    splitSheetDefaultElapsedSeconds = null
                                                     showSplitSheet = true
                                                 },
                                                 onOpenReoptimize = { showReoptimizeSheet = true },
@@ -461,7 +474,8 @@ fun RaceDayCommandScreen(
                                                 },
                                                 onRemoveSpot = viewModel::removeSpot,
                                                 onCheckInSpot = viewModel::toggleItineraryCheckIn,
-                                                onJustPassedSpot = onQuickJustPassed
+                                                onJustPassedSpot = onQuickJustPassed,
+                                                onDeleteSplit = viewModel::deleteSplit
                                             )
                                         }
                                     }
@@ -470,6 +484,7 @@ fun RaceDayCommandScreen(
                                             bundle = data,
                                             mapPins = mapPins,
                                             selectedSpotId = selectedSpotId,
+                                            clockRunning = clockRunning,
                                             isBusy = isBusy,
                                             onSelectSpot = viewModel::selectSpot,
                                             onOpenReoptimize = { showReoptimizeSheet = true },
@@ -479,9 +494,8 @@ fun RaceDayCommandScreen(
                                             },
                                             onDropSpotOnMap = onDropSpotOnMap,
                                             onJustPassedSpot = onQuickJustPassed,
-                                            onCheckInSpot = { spotId, spotName ->
-                                                viewModel.checkInToSpot(spotId, spotName, CrewStatus.AT_SPOT, "Stationed at $spotName")
-                                            }
+                                            onDeleteSplit = viewModel::deleteSplit,
+                                            onCheckInSpot = viewModel::toggleItineraryCheckIn
                                         )
                                     }
                                     RaceDayTab.CREW -> {
@@ -492,6 +506,7 @@ fun RaceDayCommandScreen(
                                             onRemoveCrewMember = viewModel::removeCrewMember,
                                             onOpenSplitSheet = {
                                                 splitSheetDefaultKm = null
+                                                splitSheetDefaultElapsedSeconds = null
                                                 showSplitSheet = true
                                             },
                                             onDeleteSplit = viewModel::deleteSplit,
@@ -514,14 +529,16 @@ fun RaceDayCommandScreen(
         LogSplitSheet(
             plan = bundle.plan,
             defaultDistanceKm = splitSheetDefaultKm ?: bundle.telemetry.estimatedDistanceKm.coerceAtLeast(5.0),
-            defaultElapsedSeconds = bundle.telemetry.effectiveElapsedSeconds,
+            defaultElapsedSeconds = splitSheetDefaultElapsedSeconds ?: bundle.telemetry.effectiveElapsedSeconds,
             onDismiss = {
                 showSplitSheet = false
                 splitSheetDefaultKm = null
+                splitSheetDefaultElapsedSeconds = null
             },
             onSubmit = { km, elapsed, note ->
                 showSplitSheet = false
                 splitSheetDefaultKm = null
+                splitSheetDefaultElapsedSeconds = null
                 viewModel.logSplit(km, elapsed, note)
             }
         )
@@ -601,17 +618,21 @@ private fun ItineraryPane(
     mapPins: List<MapSpotPin>,
     selectedSpotId: String?,
     includeInlineMap: Boolean,
+    clockRunning: Boolean,
     isBusy: Boolean,
     onSelectSpot: (String?) -> Unit,
+    onDropSpotOnMap: ((RoutePoint) -> Unit)?,
     onStartRace: () -> Unit,
     onFinishRace: () -> Unit,
+    onReopenRace: () -> Unit,
     onScrubPreview: (Int?) -> Unit,
     onOpenSplitSheet: () -> Unit,
     onOpenReoptimize: () -> Unit,
     onOpenAddSpot: () -> Unit,
     onRemoveSpot: (String) -> Unit,
     onCheckInSpot: (spotId: String, spotName: String, undo: Boolean) -> Unit,
-    onJustPassedSpot: (ViewingSpot) -> Unit
+    onJustPassedSpot: (ComputedSpotSchedule) -> Unit,
+    onDeleteSplit: (String) -> Unit
 ) {
     val context = LocalContext.current
 
@@ -626,6 +647,7 @@ private fun ItineraryPane(
                 isBusy = isBusy,
                 onStartRace = onStartRace,
                 onFinishRace = onFinishRace,
+                onReopenRace = onReopenRace,
                 onScrubPreview = onScrubPreview,
                 onOpenSplitSheet = onOpenSplitSheet
             )
@@ -639,10 +661,12 @@ private fun ItineraryPane(
                     runnerPosition = bundle.telemetry.runnerPosition,
                     selectedSpotId = selectedSpotId,
                     interactive = true,
+                    allowUnzoomedPan = false,
                     onSpotSelected = onSelectSpot,
+                    onCourseLongPress = onDropSpotOnMap,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(210.dp)
+                        .height(220.dp)
                 )
             }
         }
@@ -679,6 +703,11 @@ private fun ItineraryPane(
         itemsIndexed(bundle.schedule, key = { _, item -> item.spot.id }) { idx, item ->
             val assignedCrew = bundle.crew.filter { it.assignedSpotId == item.spot.id }
             val checkedInHere = bundle.myCrewEntry?.isCheckedInAt(item.spot.id) == true
+            val matchingSplit = bundle.splits.lastOrNull { split ->
+                abs(split.distanceKm - item.spot.distanceKm) < 0.08
+            }
+            val canUndoSplit = matchingSplit != null &&
+                (bundle.isOrganizer || matchingSplit.recordedByUid == bundle.currentUserId)
             ViewingSpotGuidebookCard(
                 index = idx,
                 item = item,
@@ -688,6 +717,9 @@ private fun ItineraryPane(
                 canModify = !bundle.isFinished,
                 checkedInHere = checkedInHere,
                 checkInEnabled = !isBusy,
+                clockRunning = clockRunning,
+                matchingSplit = matchingSplit,
+                canUndoSplit = canUndoSplit,
                 onSelect = { onSelectSpot(if (selectedSpotId == item.spot.id) null else item.spot.id) },
                 onNavigateMaps = {
                     MapsNavigationHelper.openInMaps(
@@ -698,7 +730,8 @@ private fun ItineraryPane(
                     )
                 },
                 onCheckInHere = { onCheckInSpot(item.spot.id, item.spot.name, checkedInHere) },
-                onJustPassed = { onJustPassedSpot(item.spot) },
+                onJustPassed = { onJustPassedSpot(item) },
+                onUndoSplit = { matchingSplit?.let { onDeleteSplit(it.id) } },
                 onRemove = { onRemoveSpot(item.spot.id) }
             )
         }
@@ -713,6 +746,7 @@ private fun LiveTelemetryHeaderCard(
     isBusy: Boolean,
     onStartRace: () -> Unit,
     onFinishRace: () -> Unit,
+    onReopenRace: () -> Unit,
     onScrubPreview: (Int?) -> Unit,
     onOpenSplitSheet: () -> Unit
 ) {
@@ -891,6 +925,24 @@ private fun LiveTelemetryHeaderCard(
                         }
                     }
                 }
+            } else {
+                OutlinedButton(
+                    onClick = onReopenRace,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("reopen_race_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reopen Race (Undo Finish)")
+                }
             }
         }
     }
@@ -906,10 +958,14 @@ private fun ViewingSpotGuidebookCard(
     canModify: Boolean,
     checkedInHere: Boolean,
     checkInEnabled: Boolean,
+    clockRunning: Boolean,
+    matchingSplit: SplitCheckIn?,
+    canUndoSplit: Boolean,
     onSelect: () -> Unit,
     onNavigateMaps: () -> Unit,
     onCheckInHere: () -> Unit,
     onJustPassed: () -> Unit,
+    onUndoSplit: () -> Unit,
     onRemove: () -> Unit
 ) {
     Surface(
@@ -1099,29 +1155,85 @@ private fun ViewingSpotGuidebookCard(
                 }
             }
 
-            if (canModify && !item.passedByRunner) {
-                Button(
-                    onClick = onJustPassed,
-                    enabled = checkInEnabled,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("just_passed_spot_${item.spot.id}")
-                ) {
-                    Icon(Icons.Filled.DirectionsRun, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "${stringResource(R.string.just_passed_here)} · Log Split Now",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
+            JustPassedSpotActionButton(
+                canModify = canModify,
+                passedByRunner = item.passedByRunner,
+                clockRunning = clockRunning,
+                matchingSplit = matchingSplit,
+                canUndoSplit = canUndoSplit,
+                enabled = checkInEnabled,
+                onJustPassed = onJustPassed,
+                onUndoSplit = onUndoSplit,
+                testTag = "just_passed_spot_${item.spot.id}"
+            )
+        }
+    }
+}
+
+@Composable
+private fun JustPassedSpotActionButton(
+    canModify: Boolean,
+    passedByRunner: Boolean,
+    clockRunning: Boolean,
+    matchingSplit: SplitCheckIn?,
+    canUndoSplit: Boolean,
+    enabled: Boolean,
+    onJustPassed: () -> Unit,
+    onUndoSplit: () -> Unit,
+    testTag: String
+) {
+    if (matchingSplit != null && canModify) {
+        val elapsedLabel = RaceFormatters.formatDurationHms(matchingSplit.elapsedSeconds)
+        OutlinedButton(
+            onClick = onUndoSplit,
+            enabled = enabled && canUndoSplit,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag(testTag)
+        ) {
+            Icon(
+                imageVector = if (canUndoSplit) Icons.AutoMirrored.Filled.Undo else Icons.Filled.CheckCircle,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (canUndoSplit) "Split Logged ($elapsedLabel) · Undo" else "Split Logged ($elapsedLabel)",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else if (canModify && !passedByRunner) {
+        Button(
+            onClick = onJustPassed,
+            enabled = enabled,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag(testTag)
+        ) {
+            Icon(Icons.Filled.DirectionsRun, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (clockRunning) {
+                    "${stringResource(R.string.just_passed_here)} · Log Split Now"
+                } else {
+                    "${stringResource(R.string.just_passed_here)} · Start Clock & Log"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1131,13 +1243,15 @@ private fun FullMapTabPane(
     bundle: RaceDayBundle,
     mapPins: List<MapSpotPin>,
     selectedSpotId: String?,
+    clockRunning: Boolean,
     isBusy: Boolean,
     onSelectSpot: (String?) -> Unit,
     onOpenReoptimize: () -> Unit,
     onOpenAddSpot: () -> Unit,
     onDropSpotOnMap: ((RoutePoint) -> Unit)?,
-    onJustPassedSpot: (ViewingSpot) -> Unit,
-    onCheckInSpot: (String, String) -> Unit
+    onJustPassedSpot: (ComputedSpotSchedule) -> Unit,
+    onDeleteSplit: (String) -> Unit,
+    onCheckInSpot: (spotId: String, spotName: String, undo: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val activeSpot = bundle.schedule.firstOrNull { it.spot.id == selectedSpotId }
@@ -1156,6 +1270,7 @@ private fun FullMapTabPane(
             runnerPosition = bundle.telemetry.runnerPosition,
             selectedSpotId = activeSpot?.spot?.id,
             interactive = true,
+            allowUnzoomedPan = true,
             onSpotSelected = onSelectSpot,
             onCourseLongPress = onDropSpotOnMap,
             modifier = Modifier
@@ -1190,6 +1305,13 @@ private fun FullMapTabPane(
         }
 
         if (activeSpot != null) {
+            val checkedInHere = bundle.myCrewEntry?.isCheckedInAt(activeSpot.spot.id) == true
+            val matchingSplit = bundle.splits.lastOrNull { split ->
+                abs(split.distanceKm - activeSpot.spot.distanceKm) < 0.08
+            }
+            val canUndoSplit = matchingSplit != null &&
+                (bundle.isOrganizer || matchingSplit.recordedByUid == bundle.currentUserId)
+
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(18.dp),
@@ -1243,33 +1365,32 @@ private fun FullMapTabPane(
                             Text("Maps")
                         }
                         OutlinedButton(
-                            onClick = { onCheckInSpot(activeSpot.spot.id, activeSpot.spot.name) },
+                            onClick = { onCheckInSpot(activeSpot.spot.id, activeSpot.spot.name, checkedInHere) },
                             enabled = !isBusy,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(48.dp)
-                        ) {
-                            Text("Check In")
-                        }
-                    }
-                    if (!bundle.isFinished && !activeSpot.passedByRunner) {
-                        Button(
-                            onClick = { onJustPassedSpot(activeSpot.spot) },
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondary,
-                                contentColor = MaterialTheme.colorScheme.onSecondary
-                            ),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .height(48.dp)
-                                .testTag("map_just_passed_button")
+                                .testTag("map_check_in_spot_${activeSpot.spot.id}")
                         ) {
-                            Icon(Icons.Filled.DirectionsRun, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("${stringResource(R.string.just_passed_here)} · Log Split Now")
+                            if (!checkedInHere) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                            }
+                            Text(if (checkedInHere) "Undo" else "I'm Here", maxLines = 1)
                         }
                     }
+                    JustPassedSpotActionButton(
+                        canModify = !bundle.isFinished,
+                        passedByRunner = activeSpot.passedByRunner,
+                        clockRunning = clockRunning,
+                        matchingSplit = matchingSplit,
+                        canUndoSplit = canUndoSplit,
+                        enabled = !isBusy,
+                        onJustPassed = { onJustPassedSpot(activeSpot) },
+                        onUndoSplit = { matchingSplit?.let { onDeleteSplit(it.id) } },
+                        testTag = "map_just_passed_button"
+                    )
                 }
             }
         }

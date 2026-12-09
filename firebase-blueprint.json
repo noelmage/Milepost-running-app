@@ -75,7 +75,7 @@
         "raceStatus": {
           "type": "string",
           "enum": ["PLANNED", "LIVE", "FINISHED"],
-          "description": "Lifecycle status of the race plan; FINISHED is terminal."
+          "description": "Lifecycle status of the race plan (PLANNED, LIVE, FINISHED); FINISHED locks edits until explicitly reopened to LIVE."
         },
         "routePoints": {
           "type": "array",
