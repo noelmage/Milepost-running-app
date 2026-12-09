@@ -307,13 +307,16 @@ function createMilepostHandlers({
 
     const planRef = db.collection("cheerPlans").doc(planId);
     const splitRef = planRef.collection("splits").doc(splitId);
+    const estimatedStartMillis = Math.max(1, clock() - elapsedSeconds * 1000);
     return db.runTransaction(async (transaction) => {
       const plan = (await transaction.get(planRef)).data();
       if (!plan?.memberUids.includes(uid)) {
         throw new HttpsError("permission-denied", "Only crew members can log splits.");
       }
       const previousSplit = (await transaction.get(splitRef)).data();
-      if (previousSplit?.recordedByUid === uid) return {};
+      if (previousSplit?.recordedByUid === uid) {
+        return { startedRace: previousSplit.startedRace === true };
+      }
       if (previousSplit) {
         throw new HttpsError("already-exists", "This split could not be saved. Try again.");
       }
@@ -322,11 +325,20 @@ function createMilepostHandlers({
       }
 
       const verifiedAuthorName = await googleDisplayName(uid);
+      const startedRace = plan.raceStatus === "PLANNED";
       transaction.create(splitRef, {
         distanceKm, elapsedSeconds, note, recordedByUid: uid,
-        recordedByName: verifiedAuthorName, verifiedAuthorName, createdAt: serverTimestamp(),
+        recordedByName: verifiedAuthorName, verifiedAuthorName, startedRace, createdAt: serverTimestamp(),
       });
-      return {};
+      if (startedRace) {
+        transaction.update(planRef, {
+          raceStatus: "LIVE",
+          waveStartEpochMillis: estimatedStartMillis,
+          startTimeSetBySplit: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return { startedRace };
     });
   }
 

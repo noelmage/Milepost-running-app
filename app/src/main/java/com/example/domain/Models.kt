@@ -146,6 +146,7 @@ data class CheerPlan(
     val runnerName: String = "",
     val runnerBib: String = "",
     val waveStartEpochMillis: Long = 0L,
+    val startTimeSetBySplit: Boolean = false,
     val targetPaceSecPerKm: Int = 310,
     val travelMode: String = TravelMode.TRANSIT_WALK.name,
     val trafficLevel: String = TrafficLevel.MODERATE.name,

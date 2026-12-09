@@ -285,33 +285,28 @@ class MilepostRepository(
         raceName: String,
         runnerName: String,
         runnerBib: String,
-        waveStartEpochMillis: Long,
+        waveStartEpochMillis: Long?,
         targetPaceSecPerKm: Int,
         useMiles: Boolean
     ): Result<Unit> {
         return try {
             requireUserId()
-            val safeWaveStart = waveStartEpochMillis.coerceAtLeast(1L)
-            val payload = if (isOrganizer) {
-                val cleanRace = raceName.trim().take(100)
-                val cleanRunner = runnerName.trim().take(60)
-                val cleanBib = runnerBib.trim().take(20)
-                require(cleanRace.isNotEmpty()) { "Please enter a race name." }
-                require(cleanRunner.isNotEmpty()) { "Please enter your runner's name." }
-                mapOf(
-                    "raceName" to cleanRace,
-                    "runnerName" to cleanRunner,
-                    "runnerBib" to cleanBib,
-                    "waveStartEpochMillis" to safeWaveStart,
-                    "targetPaceSecPerKm" to targetPaceSecPerKm.coerceIn(150, 900),
-                    "useMiles" to useMiles,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            } else {
-                mapOf(
-                    "waveStartEpochMillis" to safeWaveStart,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val payload = buildMap<String, Any> {
+                if (isOrganizer) {
+                    val cleanRace = raceName.trim().take(100)
+                    val cleanRunner = runnerName.trim().take(60)
+                    require(cleanRace.isNotEmpty()) { "Please enter a race name." }
+                    require(cleanRunner.isNotEmpty()) { "Please enter your runner's name." }
+                    put("raceName", cleanRace)
+                    put("runnerName", cleanRunner)
+                    put("runnerBib", runnerBib.trim().take(20))
+                    put("targetPaceSecPerKm", targetPaceSecPerKm.coerceIn(150, 900))
+                    put("useMiles", useMiles)
+                }
+                if (waveStartEpochMillis != null) {
+                    put("waveStartEpochMillis", waveStartEpochMillis.coerceAtLeast(1L))
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
             }
             db.collection("cheerPlans").document(planId).update(payload).await()
             Result.success(Unit)
@@ -384,13 +379,13 @@ class MilepostRepository(
         distanceKm: Double,
         elapsedSeconds: Int,
         note: String
-    ): Result<Unit> {
+    ): Result<Boolean> {
         return try {
             requireUserId()
             require(distanceKm in 0.1..100.0) { "Split distance must be between 0.1 and 100 km." }
             require(elapsedSeconds in 1..43200) { "Elapsed time must be between 1 second and 12 hours." }
             val splitId = db.collection("cheerPlans").document(planId).collection("splits").document().id
-            functions.getHttpsCallable("logSplitCheckIn").call(
+            val result = functions.getHttpsCallable("logSplitCheckIn").call(
                 mapOf(
                     "planId" to planId,
                     "splitId" to splitId,
@@ -399,7 +394,7 @@ class MilepostRepository(
                     "note" to note.trim().take(160)
                 )
             ).await()
-            Result.success(Unit)
+            Result.success((result.data as? Map<*, *>)?.get("startedRace") == true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

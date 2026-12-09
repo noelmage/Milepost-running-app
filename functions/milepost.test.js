@@ -204,6 +204,36 @@ test("split identity comes from Auth, and the request ID prevents duplicate writ
     { code: "failed-precondition" });
 });
 
+test("the first split starts a planned race and subsequent splits preserve its start", async () => {
+  const { documents, handlers, advance } = setup();
+  const planPath = "cheerPlans/plan-one";
+  const now = 1_800_000_000_000;
+  advance(now);
+  documents.set(planPath, {
+    memberUids: ["organizer", "supporter"],
+    raceStatus: "PLANNED",
+    raceDateEpochMillis: now - 60_000,
+    waveStartEpochMillis: now - 60_000,
+  });
+
+  const first = { planId: "plan-one", splitId: "first-split", distanceKm: 10, elapsedSeconds: 3600, note: "" };
+  const second = { ...first, splitId: "second-split", distanceKm: 11, elapsedSeconds: 4000 };
+  await assert.rejects(handlers.logSplitCheckIn(call("outsider", first)), { code: "permission-denied" });
+  assert.equal(documents.get(planPath).raceStatus, "PLANNED");
+  assert.deepEqual(await handlers.logSplitCheckIn(call("supporter", first)), { startedRace: true });
+  const startedPlan = documents.get(planPath);
+  assert.equal(startedPlan.raceStatus, "LIVE");
+  assert.equal(startedPlan.waveStartEpochMillis, now - 3_600_000);
+  assert.equal(startedPlan.raceDateEpochMillis, now - 60_000);
+  assert.equal(startedPlan.startTimeSetBySplit, true);
+
+  advance(5000);
+  assert.deepEqual(await handlers.logSplitCheckIn(call("organizer", second)), { startedRace: false });
+  assert.deepEqual(await handlers.logSplitCheckIn(call("supporter", first)), { startedRace: true });
+  assert.equal(documents.get(planPath), startedPlan);
+  assert.equal(documents.get(planPath + "/splits/second-split").recordedByUid, "organizer");
+});
+
 test("organizer deletion immediately retires the plan and retries incomplete cleanup", async () => {
   const { documents, handlers, failNextPurge } = setup();
   const path = "cheerPlans/plan-one";

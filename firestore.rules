@@ -127,6 +127,12 @@ service cloud.firestore {
         incoming().courseSource == existing().courseSource &&
         incoming().presetCourseId == existing().presetCourseId &&
         incoming().totalDistanceKm == existing().totalDistanceKm &&
+        // A start recorded with a split can only be set by the backend.
+        incoming().get('startTimeSetBySplit', false) == existing().get('startTimeSetBySplit', false) &&
+        (!existing().get('startTimeSetBySplit', false) || (
+          incoming().waveStartEpochMillis == existing().waveStartEpochMillis &&
+          incoming().raceStatus != 'PLANNED'
+        )) &&
         incoming().createdAt == existing().createdAt && (
           (
             existing().raceStatus != 'FINISHED' && (

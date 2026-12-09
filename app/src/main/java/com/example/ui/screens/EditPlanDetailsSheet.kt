@@ -65,11 +65,12 @@ fun EditPlanDetailsSheet(
         raceName: String,
         runnerName: String,
         runnerBib: String,
-        waveStartEpochMillis: Long,
+        waveStartEpochMillis: Long?,
         targetPaceSecPerKm: Int,
         useMiles: Boolean
     ) -> Unit
 ) {
+    val canEditStartTime = !plan.startTimeSetBySplit
     val initialCalendar = remember(plan.waveStartEpochMillis) {
         Calendar.getInstance().apply {
             if (plan.waveStartEpochMillis > 0L) {
@@ -211,7 +212,9 @@ fun EditPlanDetailsSheet(
                             Column {
                                 Text("Wave Start Time", style = MaterialTheme.typography.labelMedium)
                                 Text(
-                                    text = RaceFormatters.formatClockTime(computedWaveEpochMillis),
+                                    text = RaceFormatters.formatClockTime(
+                                        if (canEditStartTime) computedWaveEpochMillis else plan.waveStartEpochMillis
+                                    ),
                                     style = MilepostTextStyles.TelemetryMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -219,6 +222,7 @@ fun EditPlanDetailsSheet(
                         }
                         OutlinedButton(
                             onClick = { showTimePicker = true },
+                            enabled = canEditStartTime,
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("edit_pick_wave_time_button")
@@ -234,6 +238,7 @@ fun EditPlanDetailsSheet(
                         listOf(-15 to "-15m", -5 to "-5m", 5 to "+5m", 15 to "+15m").forEach { (delta, label) ->
                             OutlinedButton(
                                 onClick = { nudgeWaveMinutes(delta) },
+                                enabled = canEditStartTime,
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                 modifier = Modifier
@@ -243,6 +248,9 @@ fun EditPlanDetailsSheet(
                                 Text(label, style = MilepostTextStyles.TelemetrySmall)
                             }
                         }
+                    }
+                    if (!canEditStartTime) {
+                        Text("The race clock started with the first split.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -280,14 +288,14 @@ fun EditPlanDetailsSheet(
                 }
             }
 
-            val canSave = !isOrganizer || (raceName.trim().isNotEmpty() && runnerName.trim().isNotEmpty())
+            val canSave = if (isOrganizer) raceName.isNotBlank() && runnerName.isNotBlank() else canEditStartTime
             Button(
                 onClick = {
                     onSave(
                         raceName,
                         runnerName,
                         runnerBib,
-                        computedWaveEpochMillis,
+                        computedWaveEpochMillis.takeIf { canEditStartTime },
                         targetPaceSecPerKm,
                         useMiles
                     )
@@ -306,7 +314,7 @@ fun EditPlanDetailsSheet(
         }
     }
 
-    if (showTimePicker) {
+    if (showTimePicker && canEditStartTime) {
         val timePickerState = rememberTimePickerState(
             initialHour = waveHour,
             initialMinute = waveMinute,

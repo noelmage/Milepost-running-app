@@ -236,3 +236,30 @@ test("Finished plans block edits until explicitly reopened to LIVE by a member",
   await assertSucceeds(plan.update({ raceStatus: "FINISHED", updatedAt: now }));
   await assertSucceeds(plan.update({ raceStatus: "LIVE", updatedAt: now }));
 });
+
+test("A split-started race preserves its start time in client updates", async () => {
+  const now = new Date(Date.now() - 5000);
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore().doc("cheerPlans/plan_clock");
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore().doc(alice.path);
+  const originalStart = now.getTime() - 3_600_000;
+  const plan = validPlanPayload(ALICE_UID, "LDN88M", {
+    memberUids: [ALICE_UID, BOB_UID],
+    waveStartEpochMillis: originalStart,
+  });
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(alice.path).set(plan);
+  });
+  await assertFails(bob.update({ startTimeSetBySplit: true, updatedAt: now }));
+  await assertSucceeds(bob.update({ waveStartEpochMillis: originalStart + 1000, updatedAt: now }));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(alice.path).set({ ...plan, raceStatus: "LIVE", startTimeSetBySplit: true });
+  });
+  await assertFails(bob.update({ raceStatus: "LIVE", waveStartEpochMillis: originalStart + 3000, updatedAt: now }));
+  await assertFails(alice.update({ waveStartEpochMillis: originalStart + 3000, updatedAt: now }));
+  await assertFails(bob.update({ raceStatus: "PLANNED", updatedAt: now }));
+  await assertFails(alice.update({ startTimeSetBySplit: false, updatedAt: now }));
+  await assertSucceeds(alice.update({ runnerName: "New runner name", updatedAt: now }));
+  await assertSucceeds(bob.update({ raceStatus: "FINISHED", updatedAt: now }));
+  await assertFails(bob.update({ raceStatus: "LIVE", waveStartEpochMillis: originalStart + 3000, updatedAt: now }));
+  await assertSucceeds(bob.update({ raceStatus: "LIVE", updatedAt: now }));
+});

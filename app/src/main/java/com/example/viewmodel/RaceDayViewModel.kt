@@ -185,7 +185,7 @@ class RaceDayViewModel(
         raceName: String,
         runnerName: String,
         runnerBib: String,
-        waveStartEpochMillis: Long,
+        waveStartEpochMillis: Long?,
         targetPaceSecPerKm: Int,
         useMiles: Boolean
     ) {
@@ -309,31 +309,19 @@ class RaceDayViewModel(
     }
 
     fun logSplit(distanceKm: Double, elapsedSeconds: Int, note: String) {
-        val current = (uiState.value as? UiState.Success)?.data
-        val wasPlanned = current?.plan?.parsedRaceStatus() == RaceStatus.PLANNED
-        val safeElapsed = elapsedSeconds.coerceIn(1, 43200)
+        if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
             val res = repository.logSplitCheckIn(
                 planId = planId,
                 distanceKm = distanceKm,
-                elapsedSeconds = safeElapsed,
+                elapsedSeconds = elapsedSeconds.coerceIn(1, 43200),
                 note = note
             )
-            var startedClock = false
-            if (res.isSuccess && wasPlanned) {
-                val estimatedStartMillis = (System.currentTimeMillis() - safeElapsed * 1000L).coerceAtLeast(1L)
-                _previewElapsedSeconds.value = null
-                val startRes = repository.updateRaceStatus(
-                    planId = planId,
-                    newStatus = RaceStatus.LIVE,
-                    waveStartEpochMillis = estimatedStartMillis
-                )
-                startedClock = startRes.isSuccess
-            }
             _isBusy.value = false
             res.fold(
-                onSuccess = {
+                onSuccess = { startedClock ->
+                    if (startedClock) _previewElapsedSeconds.value = null
                     _snackbarMessage.value = if (startedClock) {
                         "Split logged & race clock started from estimated start time!"
                     } else {
@@ -348,7 +336,6 @@ class RaceDayViewModel(
     fun logRunnerPassedSpot(spot: ViewingSpot, elapsedSeconds: Int) {
         if (_isBusy.value) return
         val current = (uiState.value as? UiState.Success)?.data
-        val wasPlanned = current?.plan?.parsedRaceStatus() == RaceStatus.PLANNED
         val safeDistanceKm = spot.distanceKm.coerceAtLeast(0.2)
         val targetPaceSecPerKm = current?.plan?.targetPaceSecPerKm ?: 300
         val resolvedElapsed = if (elapsedSeconds > 0) {
@@ -365,20 +352,10 @@ class RaceDayViewModel(
                 elapsedSeconds = resolvedElapsed,
                 note = "Spotted passing ${spot.name}"
             )
-            var startedClock = false
-            if (res.isSuccess && wasPlanned) {
-                val estimatedStartMillis = (System.currentTimeMillis() - resolvedElapsed * 1000L).coerceAtLeast(1L)
-                _previewElapsedSeconds.value = null
-                val startRes = repository.updateRaceStatus(
-                    planId = planId,
-                    newStatus = RaceStatus.LIVE,
-                    waveStartEpochMillis = estimatedStartMillis
-                )
-                startedClock = startRes.isSuccess
-            }
             _isBusy.value = false
             res.fold(
-                onSuccess = {
+                onSuccess = { startedClock ->
+                    if (startedClock) _previewElapsedSeconds.value = null
                     _snackbarMessage.value = if (startedClock) {
                         "Race clock started from est. start time · Logged ${spot.name}!"
                     } else {
