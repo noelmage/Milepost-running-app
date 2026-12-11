@@ -10,6 +10,7 @@ import {
   ViewingSpot,
 } from './models';
 import {
+  computePaceFromStartAndFinish,
   computeProjectedPaceSecPerKm,
   computeSchedule,
   computeTelemetry,
@@ -190,6 +191,28 @@ describe('Shared ETA & Pace Projection Parity Gate (Web)', () => {
     expect(chosen.length).toBeGreaterThanOrEqual(2);
     for (let i = 1; i < chosen.length; i++) {
       expect(chosen[i].distanceKm).toBeGreaterThan(chosen[i - 1].distanceKm);
+    }
+  });
+
+  it('calculates marathon pace from start and expected finish clock times identically to Android', () => {
+    const startEpoch = 1_776_693_600_000;
+    const res = computePaceFromStartAndFinish(startEpoch, 8, 0, 11, 30, 42.195);
+    expect(res.valid).toBe(true);
+    if (res.valid) {
+      expect(res.paceSecPerKm).toBe(299);
+      expect(res.durationSeconds).toBe(12_600);
+      expect(res.finishEpochMillis).toBe(startEpoch + 12_600_000);
+      expect(res.crossesMidnight).toBe(false);
+    }
+
+    const invalid = computePaceFromStartAndFinish(startEpoch, 8, 0, 7, 30, 42.195);
+    expect(invalid.valid).toBe(false);
+
+    const overnight = computePaceFromStartAndFinish(startEpoch, 23, 0, 3, 0, 42.195);
+    expect(overnight.valid).toBe(true);
+    if (overnight.valid) {
+      expect(overnight.paceSecPerKm).toBe(341);
+      expect(overnight.crossesMidnight).toBe(true);
     }
   });
 });

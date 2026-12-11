@@ -12,10 +12,16 @@ import {
 } from '../domain/models';
 import {
   buildShareableItineraryText,
+  formatClockTime,
   formatDistance,
   formatDurationHms,
+  formatPace,
 } from '../domain/formatters';
-import { interpolatePointAtKm } from '../domain/paceEngine';
+import {
+  computePaceFromStartAndFinish,
+  interpolatePointAtKm,
+  projectedFinishClockTime,
+} from '../domain/paceEngine';
 
 interface ModalShellProps {
   title: string;
@@ -547,6 +553,20 @@ function toDatetimeLocalValue(epochMillis: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function toTimeInputValue(hour: number, minute: number): string {
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function parseTimeInput(value: string): { hour: number; minute: number } | null {
+  const parts = value.split(':');
+  if (parts.length < 2) return null;
+  const hour = parseInt(parts[0], 10);
+  const minute = parseInt(parts[1], 10);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+
 export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
   plan,
   isOrganizer,
@@ -563,30 +583,96 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
   const [paceMin, setPaceMin] = useState(String(Math.floor(initialUnitSec / 60)));
   const [paceSec, setPaceSec] = useState(String(initialUnitSec % 60).padStart(2, '0'));
   const [waveLocal, setWaveLocal] = useState(toDatetimeLocalValue(plan.waveStartEpochMillis));
+  const [useFinishTimeInput, setUseFinishTimeInput] = useState(false);
+
+  const initialStart = new Date(plan.waveStartEpochMillis);
+  const initialFinish = projectedFinishClockTime(
+    initialStart.getHours(),
+    initialStart.getMinutes(),
+    Math.round(plan.totalDistanceKm * plan.targetPaceSecPerKm),
+  );
+  const [finishTimeValue, setFinishTimeValue] = useState(
+    toTimeInputValue(initialFinish.hour, initialFinish.minute),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleToggleUnits = (nextUseMiles: boolean) => {
-    if (nextUseMiles === useMiles) return;
+  const parsedWaveMs = plan.startTimeSetBySplit
+    ? plan.waveStartEpochMillis
+    : new Date(waveLocal).getTime();
+  const activeStartMs =
+    Number.isFinite(parsedWaveMs) && parsedWaveMs > 0 ? parsedWaveMs : plan.waveStartEpochMillis;
+  const activeStartDate = new Date(activeStartMs);
+
+  const currentManualSecPerKm = (() => {
     const m = Math.max(0, parseInt(paceMin || '0', 10) || 0);
     const s = Math.max(0, Math.min(59, parseInt(paceSec || '0', 10) || 0));
-    const currentSec = m * 60 + s;
-    const secPerKm = useMiles ? currentSec / KM_PER_MILE : currentSec;
-    const nextUnitSec = nextUseMiles ? Math.round(secPerKm * KM_PER_MILE) : Math.round(secPerKm);
+    const unitSec = m * 60 + s;
+    return Math.round(useMiles ? unitSec / KM_PER_MILE : unitSec);
+  })();
+
+  const parsedFinish = parseTimeInput(finishTimeValue);
+  const finishCalc = useFinishTimeInput
+    ? parsedFinish
+      ? computePaceFromStartAndFinish(
+          activeStartMs,
+          activeStartDate.getHours(),
+          activeStartDate.getMinutes(),
+          parsedFinish.hour,
+          parsedFinish.minute,
+          plan.totalDistanceKm,
+        )
+      : ({ valid: false, message: 'Pick an expected finish time.' } as const)
+    : null;
+
+  const setPaceInputsFromSecPerKm = (secPerKm: number, miles: boolean) => {
+    const unitSec = miles ? Math.round(secPerKm * KM_PER_MILE) : Math.round(secPerKm);
+    setPaceMin(String(Math.floor(unitSec / 60)));
+    setPaceSec(String(unitSec % 60).padStart(2, '0'));
+  };
+
+  const handleToggleUnits = (nextUseMiles: boolean) => {
+    if (nextUseMiles === useMiles) return;
+    const baseSecPerKm =
+      useFinishTimeInput && finishCalc?.valid ? finishCalc.paceSecPerKm : currentManualSecPerKm;
     setUseMiles(nextUseMiles);
-    setPaceMin(String(Math.floor(nextUnitSec / 60)));
-    setPaceSec(String(nextUnitSec % 60).padStart(2, '0'));
+    setPaceInputsFromSecPerKm(baseSecPerKm, nextUseMiles);
+  };
+
+  const handleSelectPaceMode = (finishMode: boolean) => {
+    setError(null);
+    if (finishMode === useFinishTimeInput) return;
+    if (finishMode) {
+      const clampedPace = Math.min(900, Math.max(150, currentManualSecPerKm || plan.targetPaceSecPerKm));
+      const projected = projectedFinishClockTime(
+        activeStartDate.getHours(),
+        activeStartDate.getMinutes(),
+        Math.round(plan.totalDistanceKm * clampedPace),
+      );
+      setFinishTimeValue(toTimeInputValue(projected.hour, projected.minute));
+      setUseFinishTimeInput(true);
+    } else {
+      if (finishCalc?.valid) {
+        setPaceInputsFromSecPerKm(finishCalc.paceSecPerKm, useMiles);
+      }
+      setUseFinishTimeInput(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const m = Math.max(0, parseInt(paceMin || '0', 10) || 0);
-    const s = Math.max(0, Math.min(59, parseInt(paceSec || '0', 10) || 0));
-    const unitSec = m * 60 + s;
-    const secPerKm = Math.round(useMiles ? unitSec / KM_PER_MILE : unitSec);
-    if (isOrganizer && (secPerKm < 150 || secPerKm > 900)) {
-      setError('Target pace must be between 2:30/km and 15:00/km.');
-      return;
+    let secPerKm = currentManualSecPerKm;
+    if (isOrganizer) {
+      if (useFinishTimeInput) {
+        if (!finishCalc || !finishCalc.valid) {
+          setError(finishCalc?.message || 'Enter a valid expected finish time.');
+          return;
+        }
+        secPerKm = finishCalc.paceSecPerKm;
+      } else if (secPerKm < 150 || secPerKm > 900) {
+        setError('Target pace must be between 2:30/km and 15:00/km.');
+        return;
+      }
     }
 
     let waveStartEpochMillis: number | null = null;
@@ -619,6 +705,11 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
       setBusy(false);
     }
   };
+
+  const manualProjectedDurationSec =
+    currentManualSecPerKm >= 150 && currentManualSecPerKm <= 900
+      ? Math.round(plan.totalDistanceKm * currentManualSecPerKm)
+      : null;
 
   return (
     <ModalShell
@@ -672,65 +763,6 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
                 />
               </div>
             </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
-                  Distance Units
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleUnits(true)}
-                    className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
-                      useMiles
-                        ? 'border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]'
-                        : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)]'
-                    }`}
-                  >
-                    Miles
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleUnits(false)}
-                    className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
-                      !useMiles
-                        ? 'border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]'
-                        : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)]'
-                    }`}
-                  >
-                    Kilometers
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
-                  Goal Pace ({useMiles ? 'min/mi' : 'min/km'})
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min="2"
-                    max="24"
-                    value={paceMin}
-                    onChange={(e) => setPaceMin(e.target.value)}
-                    aria-label="Pace minutes"
-                    className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-center text-sm font-semibold"
-                  />
-                  <span className="font-bold">:</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="59"
-                    value={paceSec}
-                    onChange={(e) => setPaceSec(e.target.value)}
-                    aria-label="Pace seconds"
-                    className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-center text-sm font-semibold"
-                  />
-                </div>
-              </div>
-            </div>
           </>
         ) : null}
 
@@ -753,6 +785,148 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
           ) : null}
         </div>
 
+        {isOrganizer ? (
+          <>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
+                Distance Units
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleToggleUnits(true)}
+                  className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
+                    useMiles
+                      ? 'border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                      : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)]'
+                  }`}
+                >
+                  Miles
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleUnits(false)}
+                  className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
+                    !useMiles
+                      ? 'border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                      : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)]'
+                  }`}
+                >
+                  Kilometers
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--muted)]">Target Pace Setup</span>
+                <div className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaceMode(false)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      !useFinishTimeInput
+                        ? 'bg-[var(--primary)] text-white'
+                        : 'text-[var(--muted)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    By Pace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaceMode(true)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      useFinishTimeInput
+                        ? 'bg-[var(--primary)] text-white'
+                        : 'text-[var(--muted)] hover:text-[var(--foreground)]'
+                    }`}
+                  >
+                    By Finish Time
+                  </button>
+                </div>
+              </div>
+
+              {!useFinishTimeInput ? (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
+                    Goal Pace ({useMiles ? 'min/mi' : 'min/km'})
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="2"
+                      max="24"
+                      value={paceMin}
+                      onChange={(e) => setPaceMin(e.target.value)}
+                      aria-label="Pace minutes"
+                      className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-center text-sm font-semibold"
+                    />
+                    <span className="font-bold">:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="59"
+                      value={paceSec}
+                      onChange={(e) => setPaceSec(e.target.value)}
+                      aria-label="Pace seconds"
+                      className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-center text-sm font-semibold"
+                    />
+                  </div>
+                  {manualProjectedDurationSec !== null ? (
+                    <p className="mt-1.5 text-[11px] text-[var(--muted)]">
+                      Projected finish:{' '}
+                      <strong className="font-mono-num text-[var(--foreground)]">
+                        {formatClockTime(activeStartMs + manualProjectedDurationSec * 1000)}
+                      </strong>{' '}
+                      ({formatDurationHms(manualProjectedDurationSec)})
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
+                      Expected Finish Time
+                    </label>
+                    <input
+                      type="time"
+                      value={finishTimeValue}
+                      onChange={(e) => setFinishTimeValue(e.target.value)}
+                      aria-label="Expected finish time"
+                      className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-sm font-semibold text-[var(--foreground)]"
+                    />
+                    <p className="mt-1 text-[11px] text-[var(--subtle)]">
+                      Calculated from start ({formatClockTime(activeStartMs)}) to expected finish.
+                    </p>
+                  </div>
+
+                  {finishCalc?.valid ? (
+                    <div className="flex items-center justify-between rounded-xl bg-[var(--primary-container)] px-3 py-2 text-xs text-[var(--on-primary-container)]">
+                      <div>
+                        <span className="opacity-80">Calculated Pace</span>
+                        <div className="font-mono-num text-sm font-bold">
+                          {formatPace(finishCalc.paceSecPerKm, useMiles)}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="opacity-80">Race Time</span>
+                        <div className="font-mono-num text-sm font-bold">
+                          {formatDurationHms(finishCalc.durationSeconds)}
+                          {finishCalc.crossesMidnight ? ' (+1 day)' : ''}
+                        </div>
+                      </div>
+                    </div>
+                  ) : finishCalc ? (
+                    <p className="rounded-xl bg-[var(--destructive-container)] px-3 py-2 text-xs text-[var(--on-destructive-container)]">
+                      {finishCalc.message}
+                    </p>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          </>
+        ) : null}
+
         {error ? (
           <p className="rounded-xl bg-[var(--destructive-container)] px-3 py-2 text-xs text-[var(--on-destructive-container)]">
             {error}
@@ -769,7 +943,11 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
           </button>
           <button
             type="submit"
-            disabled={busy || (!isOrganizer && plan.startTimeSetBySplit)}
+            disabled={
+              busy ||
+              (!isOrganizer && plan.startTimeSetBySplit) ||
+              (isOrganizer && useFinishTimeInput && (!finishCalc || !finishCalc.valid))
+            }
             className="min-h-[46px] flex-1 rounded-2xl bg-[var(--primary)] px-4 text-sm font-semibold text-white hover:bg-[var(--primary-dark)] disabled:opacity-50"
           >
             {busy ? 'Saving…' : 'Save Changes'}

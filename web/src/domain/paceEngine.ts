@@ -396,3 +396,96 @@ export function computeTelemetry(
     previewModeActive,
   };
 }
+
+export const MIN_PACE_SEC_PER_KM = 150;
+export const MAX_PACE_SEC_PER_KM = 900;
+
+export type FinishTimePaceResult =
+  | {
+      valid: true;
+      paceSecPerKm: number;
+      durationSeconds: number;
+      finishEpochMillis: number;
+      crossesMidnight: boolean;
+    }
+  | {
+      valid: false;
+      message: string;
+    };
+
+export function computePaceFromStartAndFinish(
+  startEpochMillis: number,
+  startHour: number,
+  startMinute: number,
+  finishHour: number,
+  finishMinute: number,
+  totalDistanceKm: number,
+): FinishTimePaceResult {
+  if (totalDistanceKm <= 0.1) {
+    return { valid: false, message: 'Course distance must be greater than zero.' };
+  }
+
+  const startTotalMins = clamp(startHour, 0, 23) * 60 + clamp(startMinute, 0, 59);
+  const finishTotalMins = clamp(finishHour, 0, 23) * 60 + clamp(finishMinute, 0, 59);
+  const rawDiffMins = finishTotalMins - startTotalMins;
+
+  let durationMins: number;
+  let crossesMidnight: boolean;
+  if (rawDiffMins > 0) {
+    durationMins = rawDiffMins;
+    crossesMidnight = false;
+  } else {
+    const rolloverMins = rawDiffMins + 24 * 60;
+    const rolloverPace = roundToInt((rolloverMins * 60.0) / totalDistanceKm);
+    if (
+      rolloverMins > 0 &&
+      rolloverPace >= MIN_PACE_SEC_PER_KM &&
+      rolloverPace <= MAX_PACE_SEC_PER_KM
+    ) {
+      durationMins = rolloverMins;
+      crossesMidnight = true;
+    } else {
+      return {
+        valid: false,
+        message: 'Expected finish time must be after the wave start time.',
+      };
+    }
+  }
+
+  const durationSeconds = durationMins * 60;
+  const paceSecPerKm = roundToInt(durationSeconds / totalDistanceKm);
+  if (paceSecPerKm < MIN_PACE_SEC_PER_KM) {
+    return {
+      valid: false,
+      message: 'Finish time is too fast for this course (faster than 2:30/km).',
+    };
+  }
+  if (paceSecPerKm > MAX_PACE_SEC_PER_KM) {
+    return {
+      valid: false,
+      message: 'Finish time exceeds the supported pace range (slower than 15:00/km).',
+    };
+  }
+
+  return {
+    valid: true,
+    paceSecPerKm,
+    durationSeconds,
+    finishEpochMillis: startEpochMillis + durationSeconds * 1000,
+    crossesMidnight,
+  };
+}
+
+export function projectedFinishClockTime(
+  startHour: number,
+  startMinute: number,
+  projectedDurationSeconds: number,
+): { hour: number; minute: number } {
+  const addMinutes = Math.max(1, roundToInt(projectedDurationSeconds / 60.0));
+  const total = (clamp(startHour, 0, 23) * 60 + clamp(startMinute, 0, 59) + addMinutes) % (24 * 60);
+  return {
+    hour: Math.floor(total / 60),
+    minute: total % 60,
+  };
+}
+

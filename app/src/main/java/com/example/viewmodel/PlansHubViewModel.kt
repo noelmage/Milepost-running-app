@@ -9,8 +9,10 @@ import com.example.data.unwrapFirestoreError
 import com.example.domain.CandidateSpot
 import com.example.domain.CheerPlan
 import com.example.domain.CourseSource
+import com.example.domain.FinishTimePaceResult
 import com.example.domain.GpxRouteParser
 import com.example.domain.KM_PER_MILE
+import com.example.domain.PaceGoalCalculator
 import com.example.domain.ParsedGpxCourse
 import com.example.domain.PresetMarathonCourses
 import com.example.domain.RouteImportEngine
@@ -49,6 +51,11 @@ data class PlanBuilderState(
     val raceDateUtcMillis: Long? = null,
     val waveHour: Int = 9,
     val waveMinute: Int = 0,
+    val useFinishTimeInput: Boolean = false,
+    val expectedFinishHour: Int = 12,
+    val expectedFinishMinute: Int = 38,
+    val finishTimeCrossesMidnight: Boolean = false,
+    val finishTimeError: String? = null,
     val targetPaceSecPerKm: Int = 310, // ~8:19 /mi (3:38 marathon)
     val travelMode: TravelMode = TravelMode.TRANSIT_WALK,
     val trafficLevel: TrafficLevel = TrafficLevel.MODERATE,
@@ -97,6 +104,20 @@ data class PlanBuilderState(
         }
         return cal.timeInMillis
     }
+
+    fun expectedFinishClockEpochMillis(): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = waveStartEpochMillis()
+            if (finishTimeCrossesMidnight) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+            set(Calendar.HOUR_OF_DAY, expectedFinishHour)
+            set(Calendar.MINUTE, expectedFinishMinute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
 }
 
 class PlansHubViewModel(
@@ -129,15 +150,14 @@ class PlansHubViewModel(
     fun selectPresetCourse(presetId: String) {
         val preset = PresetMarathonCourses.findById(presetId) ?: return
         _builderState.update { state ->
-            recomputePreview(
-                state.copy(
-                    courseSource = CourseSource.PRESET,
-                    selectedPresetId = preset.id,
-                    raceName = preset.name,
-                    gpxError = null,
-                    saveError = null
-                )
+            val updated = state.copy(
+                courseSource = CourseSource.PRESET,
+                selectedPresetId = preset.id,
+                raceName = preset.name,
+                gpxError = null,
+                saveError = null
             )
+            recomputePreview(applyFinishTimeIfActive(updated))
         }
     }
 
@@ -160,16 +180,15 @@ class PlansHubViewModel(
             result.fold(
                 onSuccess = { parsed ->
                     _builderState.update { state ->
-                        recomputePreview(
-                            state.copy(
-                                courseSource = CourseSource.GPX,
-                                parsedGpx = parsed,
-                                importedSourceLabel = "Route File",
-                                raceName = parsed.name,
-                                isParsingGpx = false,
-                                gpxError = null
-                            )
+                        val updated = state.copy(
+                            courseSource = CourseSource.GPX,
+                            parsedGpx = parsed,
+                            importedSourceLabel = "Route File",
+                            raceName = parsed.name,
+                            isParsingGpx = false,
+                            gpxError = null
                         )
+                        recomputePreview(applyFinishTimeIfActive(updated))
                     }
                 },
                 onFailure = { err ->
@@ -193,16 +212,15 @@ class PlansHubViewModel(
             result.fold(
                 onSuccess = { parsed ->
                     _builderState.update { state ->
-                        recomputePreview(
-                            state.copy(
-                                courseSource = CourseSource.GPX,
-                                parsedGpx = parsed,
-                                importedSourceLabel = "Google My Maps",
-                                raceName = parsed.name,
-                                isParsingGpx = false,
-                                gpxError = null
-                            )
+                        val updated = state.copy(
+                            courseSource = CourseSource.GPX,
+                            parsedGpx = parsed,
+                            importedSourceLabel = "Google My Maps",
+                            raceName = parsed.name,
+                            isParsingGpx = false,
+                            gpxError = null
                         )
+                        recomputePreview(applyFinishTimeIfActive(updated))
                     }
                     onSuccess()
                 },
@@ -231,10 +249,74 @@ class PlansHubViewModel(
     }
 
     fun updateWaveTime(hour: Int, minute: Int) {
-        _builderState.update {
-            it.copy(
-                waveHour = hour.coerceIn(5, 16),
-                waveMinute = minute.coerceIn(0, 59)
+        _builderState.update { state ->
+            val updated = state.copy(
+                waveHour = hour.coerceIn(0, 23),
+                waveMinute = minute.coerceIn(0, 59),
+                saveError = null
+            )
+            recomputePreview(applyFinishTimeIfActive(updated))
+        }
+    }
+
+    fun setUseFinishTimeInput(useFinishTime: Boolean) {
+        _builderState.update { state ->
+            if (!useFinishTime) {
+                state.copy(
+                    useFinishTimeInput = false,
+                    finishTimeError = null,
+                    saveError = null
+                )
+            } else {
+                val (projHour, projMin) = PaceGoalCalculator.projectedFinishClockTime(
+                    startHour = state.waveHour,
+                    startMinute = state.waveMinute,
+                    projectedDurationSeconds = state.projectedFinishSeconds()
+                )
+                val updated = state.copy(
+                    useFinishTimeInput = true,
+                    expectedFinishHour = projHour,
+                    expectedFinishMinute = projMin,
+                    finishTimeError = null,
+                    saveError = null
+                )
+                recomputePreview(applyFinishTimeIfActive(updated))
+            }
+        }
+    }
+
+    fun updateExpectedFinishTime(hour: Int, minute: Int) {
+        _builderState.update { state ->
+            val updated = state.copy(
+                useFinishTimeInput = true,
+                expectedFinishHour = hour.coerceIn(0, 23),
+                expectedFinishMinute = minute.coerceIn(0, 59),
+                saveError = null
+            )
+            recomputePreview(applyFinishTimeIfActive(updated))
+        }
+    }
+
+    private fun applyFinishTimeIfActive(state: PlanBuilderState): PlanBuilderState {
+        if (!state.useFinishTimeInput) return state
+        return when (
+            val result = PaceGoalCalculator.computePaceFromStartAndFinish(
+                startEpochMillis = state.waveStartEpochMillis(),
+                startHour = state.waveHour,
+                startMinute = state.waveMinute,
+                finishHour = state.expectedFinishHour,
+                finishMinute = state.expectedFinishMinute,
+                totalDistanceKm = state.activeTotalDistanceKm
+            )
+        ) {
+            is FinishTimePaceResult.Valid -> state.copy(
+                targetPaceSecPerKm = result.paceSecPerKm,
+                finishTimeCrossesMidnight = result.crossesMidnight,
+                finishTimeError = null
+            )
+            is FinishTimePaceResult.Invalid -> state.copy(
+                finishTimeCrossesMidnight = false,
+                finishTimeError = result.message
             )
         }
     }
@@ -245,7 +327,15 @@ class PlansHubViewModel(
 
     fun updateTargetPaceSecPerKm(secPerKm: Int) {
         _builderState.update { state ->
-            recomputePreview(state.copy(targetPaceSecPerKm = secPerKm.coerceIn(180, 600)))
+            recomputePreview(
+                state.copy(
+                    targetPaceSecPerKm = secPerKm.coerceIn(
+                        PaceGoalCalculator.MIN_PACE_SEC_PER_KM,
+                        PaceGoalCalculator.MAX_PACE_SEC_PER_KM
+                    ),
+                    finishTimeError = null
+                )
+            )
         }
     }
 
@@ -283,6 +373,10 @@ class PlansHubViewModel(
         }
         if (current.raceDateUtcMillis == null) {
             _builderState.update { it.copy(saveError = "Please choose the race date.") }
+            return
+        }
+        if (current.useFinishTimeInput && current.finishTimeError != null) {
+            _builderState.update { it.copy(saveError = current.finishTimeError) }
             return
         }
         viewModelScope.launch {

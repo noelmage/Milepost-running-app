@@ -53,9 +53,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +97,8 @@ fun CreatePlanScreen(
     val context = LocalContext.current
     var showMyMapsDialog by remember { mutableStateOf(false) }
     var showRaceDatePicker by remember { mutableStateOf(false) }
+    var showWaveTimePicker by remember { mutableStateOf(false) }
+    var showFinishTimePicker by remember { mutableStateOf(false) }
 
     val gpxPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -337,83 +341,203 @@ fun CreatePlanScreen(
                                 style = MaterialTheme.typography.bodySmall
                             )
 
-                            // Wave Start Time stepper
+                            // Wave Start Time picker & quick stepper
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Column {
-                                            Text("Wave Gun Time", style = MaterialTheme.typography.labelMedium)
-                                            Text(
-                                                text = RaceFormatters.formatClockTime(state.waveStartEpochMillis()),
-                                                style = MilepostTextStyles.TelemetryMedium
-                                            )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Column {
+                                                Text("Wave Gun Time", style = MaterialTheme.typography.labelMedium)
+                                                Text(
+                                                    text = RaceFormatters.formatClockTime(state.waveStartEpochMillis()),
+                                                    style = MilepostTextStyles.TelemetryMedium
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showWaveTimePicker = true },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("create_pick_wave_time_button")
+                                        ) {
+                                            Text("Pick Time")
                                         }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                val totalMins = (state.waveHour * 60 + state.waveMinute - 15).coerceAtLeast(300)
-                                                viewModel.updateWaveTime(totalMins / 60, totalMins % 60)
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) { Text("-15m") }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val totalMins = (state.waveHour * 60 + state.waveMinute + 15).coerceAtMost(960)
-                                                viewModel.updateWaveTime(totalMins / 60, totalMins % 60)
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) { Text("+15m") }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(-15 to "-15m", -5 to "-5m", 5 to "+5m", 15 to "+15m").forEach { (delta, label) ->
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val totalMins = (state.waveHour * 60 + state.waveMinute + delta).coerceIn(0, 23 * 60 + 59)
+                                                    viewModel.updateWaveTime(totalMins / 60, totalMins % 60)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(44.dp)
+                                            ) {
+                                                Text(label, style = MilepostTextStyles.TelemetrySmall)
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            // Target Pace & Quick Marathon Finish Chips
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // Target Pace OR Expected Finish Time calculator
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Estimated Runner Pace", style = MaterialTheme.typography.titleSmall)
+                                    Text("Runner Goal", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        text = "${RaceFormatters.formatPace(state.targetPaceSecPerKm, state.useMiles)} · Finish ${RaceFormatters.formatDurationHms(state.projectedFinishSeconds())}",
+                                        text = "${RaceFormatters.formatPace(state.targetPaceSecPerKm, state.useMiles)} · ${RaceFormatters.formatDurationHms(state.projectedFinishSeconds())}",
                                         style = MilepostTextStyles.TelemetrySmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                Slider(
-                                    value = state.targetPaceSecPerKm.toFloat(),
-                                    onValueChange = { viewModel.updateTargetPaceSecPerKm(it.roundToInt()) },
-                                    valueRange = 200f..510f,
-                                    modifier = Modifier.testTag("target_pace_slider")
-                                )
+
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    viewModel.quickPacePresets(state.useMiles).forEach { (label, secPerKm) ->
-                                        FilterChip(
-                                            selected = kotlin.math.abs(state.targetPaceSecPerKm - secPerKm) <= 4,
-                                            onClick = { viewModel.updateTargetPaceSecPerKm(secPerKm) },
-                                            label = { Text(label, style = MilepostTextStyles.TelemetrySmall) }
-                                        )
+                                    FilterChip(
+                                        selected = !state.useFinishTimeInput,
+                                        onClick = { viewModel.setUseFinishTimeInput(false) },
+                                        label = { Text("By Pace") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("create_pace_mode_by_pace")
+                                    )
+                                    FilterChip(
+                                        selected = state.useFinishTimeInput,
+                                        onClick = { viewModel.setUseFinishTimeInput(true) },
+                                        label = { Text("By Finish Time") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("create_pace_mode_by_finish_time")
+                                    )
+                                }
+
+                                if (!state.useFinishTimeInput) {
+                                    Slider(
+                                        value = state.targetPaceSecPerKm.coerceIn(180, 600).toFloat(),
+                                        onValueChange = { viewModel.updateTargetPaceSecPerKm(it.roundToInt()) },
+                                        valueRange = 180f..600f,
+                                        modifier = Modifier.testTag("target_pace_slider")
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        viewModel.quickPacePresets(state.useMiles).forEach { (label, secPerKm) ->
+                                            FilterChip(
+                                                selected = kotlin.math.abs(state.targetPaceSecPerKm - secPerKm) <= 4,
+                                                onClick = { viewModel.updateTargetPaceSecPerKm(secPerKm) },
+                                                label = { Text(label, style = MilepostTextStyles.TelemetrySmall) }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (state.finishTimeError != null) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column {
+                                                    Text("Expected Finish Time", style = MaterialTheme.typography.labelMedium)
+                                                    val finishLabel = RaceFormatters.formatClockTime(
+                                                        state.expectedFinishClockEpochMillis()
+                                                    ) + if (state.finishTimeCrossesMidnight) " (+1 day)" else ""
+                                                    Text(
+                                                        text = finishLabel,
+                                                        style = MilepostTextStyles.TelemetryMedium,
+                                                        modifier = Modifier.testTag("create_expected_finish_time_value")
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { showFinishTimePicker = true },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("create_pick_finish_time_button")
+                                                ) {
+                                                    Text("Pick Time")
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                listOf(-15 to "-15m", -5 to "-5m", 5 to "+5m", 15 to "+15m").forEach { (delta, label) ->
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val totalMins = (state.expectedFinishHour * 60 + state.expectedFinishMinute + delta + 1440) % 1440
+                                                            viewModel.updateExpectedFinishTime(totalMins / 60, totalMins % 60)
+                                                        },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(44.dp)
+                                                    ) {
+                                                        Text(label, style = MilepostTextStyles.TelemetrySmall)
+                                                    }
+                                                }
+                                            }
+                                            val finishErr = state.finishTimeError
+                                            if (finishErr != null) {
+                                                Text(
+                                                    text = finishErr,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "Calculated pace: ${RaceFormatters.formatPace(state.targetPaceSecPerKm, state.useMiles)} across ${RaceFormatters.formatDistanceValue(state.activeTotalDistanceKm, state.useMiles)} (${RaceFormatters.formatDurationHms(state.projectedFinishSeconds())})",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.secondary
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -686,6 +810,60 @@ fun CreatePlanScreen(
         ) {
             DatePicker(state = picker)
         }
+    }
+
+    if (showWaveTimePicker) {
+        val timePickerState = rememberTimePickerState(
+            initialHour = state.waveHour,
+            initialMinute = state.waveMinute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showWaveTimePicker = false },
+            title = { Text("Select Wave Gun Time") },
+            text = { TimePicker(state = timePickerState) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.updateWaveTime(timePickerState.hour, timePickerState.minute)
+                        showWaveTimePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_create_wave_time_button")
+                ) {
+                    Text("Set Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWaveTimePicker = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showFinishTimePicker) {
+        val timePickerState = rememberTimePickerState(
+            initialHour = state.expectedFinishHour,
+            initialMinute = state.expectedFinishMinute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showFinishTimePicker = false },
+            title = { Text("Select Expected Finish Time") },
+            text = { TimePicker(state = timePickerState) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.updateExpectedFinishTime(timePickerState.hour, timePickerState.minute)
+                        showFinishTimePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_create_finish_time_button")
+                ) {
+                    Text("Set Finish Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinishTimePicker = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showMyMapsDialog) {

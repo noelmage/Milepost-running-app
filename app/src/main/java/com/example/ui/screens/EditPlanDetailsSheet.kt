@@ -48,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.CheerPlan
+import com.example.domain.FinishTimePaceResult
+import com.example.domain.PaceGoalCalculator
 import com.example.domain.RaceFormatters
 import com.example.ui.components.DistanceUnitToggle
 import com.example.ui.components.EditorialSectionKicker
@@ -90,10 +92,26 @@ fun EditPlanDetailsSheet(
     var waveHour by remember(plan.id) { mutableIntStateOf(initialCalendar.get(Calendar.HOUR_OF_DAY)) }
     var waveMinute by remember(plan.id) { mutableIntStateOf(initialCalendar.get(Calendar.MINUTE)) }
     var targetPaceSecPerKm by remember(plan.id) {
-        mutableIntStateOf(plan.targetPaceSecPerKm.coerceIn(200, 510))
+        mutableIntStateOf(
+            plan.targetPaceSecPerKm.coerceIn(
+                PaceGoalCalculator.MIN_PACE_SEC_PER_KM,
+                PaceGoalCalculator.MAX_PACE_SEC_PER_KM
+            )
+        )
     }
     var useMiles by remember(plan.id) { mutableStateOf(plan.useMiles) }
+    var useFinishTimeInput by remember(plan.id) { mutableStateOf(false) }
+    val initialProjectedFinish = remember(plan.id) {
+        PaceGoalCalculator.projectedFinishClockTime(
+            startHour = initialCalendar.get(Calendar.HOUR_OF_DAY),
+            startMinute = initialCalendar.get(Calendar.MINUTE),
+            projectedDurationSeconds = (plan.totalDistanceKm * plan.targetPaceSecPerKm).roundToInt()
+        )
+    }
+    var finishHour by remember(plan.id) { mutableIntStateOf(initialProjectedFinish.first) }
+    var finishMinute by remember(plan.id) { mutableIntStateOf(initialProjectedFinish.second) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var showFinishTimePicker by remember { mutableStateOf(false) }
 
     val computedWaveEpochMillis = remember(initialCalendar, waveHour, waveMinute) {
         (initialCalendar.clone() as Calendar).apply {
@@ -104,14 +122,75 @@ fun EditPlanDetailsSheet(
         }.timeInMillis
     }
 
-    val projectedFinishSeconds = remember(plan.totalDistanceKm, targetPaceSecPerKm) {
-        (plan.totalDistanceKm * targetPaceSecPerKm).roundToInt()
+    val activeStartHour = if (canEditStartTime) waveHour else initialCalendar.get(Calendar.HOUR_OF_DAY)
+    val activeStartMinute = if (canEditStartTime) waveMinute else initialCalendar.get(Calendar.MINUTE)
+    val activeStartEpochMillis = if (canEditStartTime) computedWaveEpochMillis else plan.waveStartEpochMillis
+
+    val finishTimeResult = remember(
+        useFinishTimeInput,
+        activeStartEpochMillis,
+        activeStartHour,
+        activeStartMinute,
+        finishHour,
+        finishMinute,
+        plan.totalDistanceKm
+    ) {
+        if (!useFinishTimeInput) {
+            null
+        } else {
+            PaceGoalCalculator.computePaceFromStartAndFinish(
+                startEpochMillis = activeStartEpochMillis,
+                startHour = activeStartHour,
+                startMinute = activeStartMinute,
+                finishHour = finishHour,
+                finishMinute = finishMinute,
+                totalDistanceKm = plan.totalDistanceKm
+            )
+        }
+    }
+
+    val effectivePaceSecPerKm = when (finishTimeResult) {
+        is FinishTimePaceResult.Valid -> finishTimeResult.paceSecPerKm
+        else -> targetPaceSecPerKm
+    }
+
+    val projectedFinishSeconds = remember(plan.totalDistanceKm, effectivePaceSecPerKm, finishTimeResult) {
+        if (finishTimeResult is FinishTimePaceResult.Valid) {
+            finishTimeResult.durationSeconds
+        } else {
+            (plan.totalDistanceKm * effectivePaceSecPerKm).roundToInt()
+        }
+    }
+
+    val finishClockPreviewEpochMillis = remember(
+        activeStartEpochMillis,
+        finishHour,
+        finishMinute,
+        finishTimeResult
+    ) {
+        if (finishTimeResult is FinishTimePaceResult.Valid) {
+            finishTimeResult.finishEpochMillis
+        } else {
+            (initialCalendar.clone() as Calendar).apply {
+                timeInMillis = activeStartEpochMillis
+                set(Calendar.HOUR_OF_DAY, finishHour)
+                set(Calendar.MINUTE, finishMinute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
     }
 
     fun nudgeWaveMinutes(delta: Int) {
         val total = (waveHour * 60 + waveMinute + delta).coerceIn(0, 23 * 60 + 59)
         waveHour = total / 60
         waveMinute = total % 60
+    }
+
+    fun nudgeFinishMinutes(delta: Int) {
+        val total = (finishHour * 60 + finishMinute + delta + 1440) % 1440
+        finishHour = total / 60
+        finishMinute = total % 60
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -256,14 +335,14 @@ fun EditPlanDetailsSheet(
             }
 
             if (isOrganizer) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Target Pace & Units",
+                            text = "Runner Goal & Units",
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f)
                         )
@@ -273,22 +352,142 @@ fun EditPlanDetailsSheet(
                         )
                     }
 
-                    Text(
-                        text = "${RaceFormatters.formatPace(targetPaceSecPerKm, useMiles)} · Projected finish ${RaceFormatters.formatDurationHms(projectedFinishSeconds)}",
-                        style = MilepostTextStyles.TelemetrySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !useFinishTimeInput,
+                            onClick = {
+                                if (finishTimeResult is FinishTimePaceResult.Valid) {
+                                    targetPaceSecPerKm = finishTimeResult.paceSecPerKm
+                                }
+                                useFinishTimeInput = false
+                            },
+                            label = { Text("By Pace") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("edit_pace_mode_by_pace")
+                        )
+                        FilterChip(
+                            selected = useFinishTimeInput,
+                            onClick = {
+                                if (!useFinishTimeInput) {
+                                    val (projH, projM) = PaceGoalCalculator.projectedFinishClockTime(
+                                        startHour = activeStartHour,
+                                        startMinute = activeStartMinute,
+                                        projectedDurationSeconds = (plan.totalDistanceKm * targetPaceSecPerKm).roundToInt()
+                                    )
+                                    finishHour = projH
+                                    finishMinute = projM
+                                    useFinishTimeInput = true
+                                }
+                            },
+                            label = { Text("By Finish Time") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("edit_pace_mode_by_finish_time")
+                        )
+                    }
 
-                    Slider(
-                        value = targetPaceSecPerKm.toFloat(),
-                        onValueChange = { targetPaceSecPerKm = it.roundToInt() },
-                        valueRange = 200f..510f,
-                        modifier = Modifier.testTag("edit_target_pace_slider")
-                    )
+                    if (!useFinishTimeInput) {
+                        Text(
+                            text = "${RaceFormatters.formatPace(effectivePaceSecPerKm, useMiles)} · Projected finish ${RaceFormatters.formatDurationHms(projectedFinishSeconds)}",
+                            style = MilepostTextStyles.TelemetrySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        Slider(
+                            value = targetPaceSecPerKm.coerceIn(180, 600).toFloat(),
+                            onValueChange = { targetPaceSecPerKm = it.roundToInt() },
+                            valueRange = 180f..600f,
+                            modifier = Modifier.testTag("edit_target_pace_slider")
+                        )
+                    } else {
+                        val finishError = (finishTimeResult as? FinishTimePaceResult.Invalid)?.message
+                        val crossesMidnight = (finishTimeResult as? FinishTimePaceResult.Valid)?.crossesMidnight == true
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (finishError != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text("Expected Finish Time", style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            text = RaceFormatters.formatClockTime(finishClockPreviewEpochMillis) +
+                                                if (crossesMidnight) " (+1 day)" else "",
+                                            style = MilepostTextStyles.TelemetryMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.testTag("edit_expected_finish_time_value")
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showFinishTimePicker = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("edit_pick_finish_time_button")
+                                    ) {
+                                        Text("Pick Time")
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(-15 to "-15m", -5 to "-5m", 5 to "+5m", 15 to "+15m").forEach { (delta, label) ->
+                                        OutlinedButton(
+                                            onClick = { nudgeFinishMinutes(delta) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                        ) {
+                                            Text(label, style = MilepostTextStyles.TelemetrySmall)
+                                        }
+                                    }
+                                }
+
+                                if (finishError != null) {
+                                    Text(
+                                        text = finishError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Calculated pace: ${RaceFormatters.formatPace(effectivePaceSecPerKm, useMiles)} · Race time ${RaceFormatters.formatDurationHms(projectedFinishSeconds)}",
+                                        style = MilepostTextStyles.TelemetrySmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            val canSave = if (isOrganizer) raceName.isNotBlank() && runnerName.isNotBlank() else canEditStartTime
+            val hasValidPace = !useFinishTimeInput || finishTimeResult is FinishTimePaceResult.Valid
+            val canSave = if (isOrganizer) {
+                raceName.isNotBlank() && runnerName.isNotBlank() && hasValidPace
+            } else {
+                canEditStartTime
+            }
             Button(
                 onClick = {
                     onSave(
@@ -296,7 +495,7 @@ fun EditPlanDetailsSheet(
                         runnerName,
                         runnerBib,
                         computedWaveEpochMillis.takeIf { canEditStartTime },
-                        targetPaceSecPerKm,
+                        effectivePaceSecPerKm,
                         useMiles
                     )
                 },
@@ -340,6 +539,38 @@ fun EditPlanDetailsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showTimePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showFinishTimePicker && isOrganizer) {
+        val timePickerState = rememberTimePickerState(
+            initialHour = finishHour,
+            initialMinute = finishMinute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showFinishTimePicker = false },
+            title = { Text("Select Expected Finish Time") },
+            text = {
+                TimePicker(state = timePickerState)
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        finishHour = timePickerState.hour
+                        finishMinute = timePickerState.minute
+                        showFinishTimePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_edit_finish_time_picker_button")
+                ) {
+                    Text("Set Finish Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinishTimePicker = false }) {
                     Text("Cancel")
                 }
             }
