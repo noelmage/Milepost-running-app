@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { AuthScreen } from './components/AuthScreen';
+import { CreatePlanScreen } from './components/CreatePlanScreen';
 import { PlansHubScreen } from './components/PlansHubScreen';
 import { RaceDayScreen } from './components/RaceDayScreen';
 import {
@@ -34,6 +35,7 @@ export const App: React.FC = () => {
   const [plansLoading, setPlansLoading] = useState(true);
   const [plansFromCache, setPlansFromCache] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [creatingPlan, setCreatingPlan] = useState(false);
   const [isOnline, setIsOnline] = useState(
     () => (typeof navigator !== 'undefined' ? navigator.onLine : true),
   );
@@ -88,6 +90,7 @@ export const App: React.FC = () => {
           setAuthReady(true);
           if (!nextUser) {
             setSelectedPlanId(null);
+            setCreatingPlan(false);
             setPlans([]);
           }
         });
@@ -265,6 +268,20 @@ export const App: React.FC = () => {
     );
   }
 
+  if (creatingPlan) {
+    return (
+      <CreatePlanScreen
+        repo={repo}
+        isOnline={isOnline}
+        onCancel={() => setCreatingPlan(false)}
+        onCreated={(planId) => {
+          setCreatingPlan(false);
+          setSelectedPlanId(planId);
+        }}
+      />
+    );
+  }
+
   return (
     <PlansHubScreen
       user={user}
@@ -278,6 +295,7 @@ export const App: React.FC = () => {
         setPendingJoinCode(null);
       }}
       onOpenPlan={setSelectedPlanId}
+      onCreatePlan={() => setCreatingPlan(true)}
       onJoinByCode={(code) => repo.joinPlanByCode(code)}
       onDeleteOrLeavePlan={(plan) => repo.deleteOrLeavePlan(plan)}
       onSignOut={() => void signOutUser(services.auth)}

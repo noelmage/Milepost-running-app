@@ -277,6 +277,76 @@ export class MilepostRepository {
     );
   }
 
+  async createCheerPlan(args: {
+    raceName: string;
+    courseSource: 'PRESET' | 'GPX';
+    presetCourseId: string;
+    totalDistanceKm: number;
+    runnerName: string;
+    runnerBib: string;
+    waveStartEpochMillis: number;
+    targetPaceSecPerKm: number;
+    travelMode: TravelMode;
+    trafficLevel: TrafficLevel;
+    arrivalBufferMinutes: number;
+    useMiles: boolean;
+    customRoutePoints: RoutePoint[];
+    initialSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[];
+  }): Promise<string> {
+    this.requireUser();
+    const cleanRace = args.raceName.trim().slice(0, 100);
+    const cleanRunner = args.runnerName.trim().slice(0, 60);
+    const cleanBib = args.runnerBib.trim().slice(0, 20);
+    if (!cleanRace) throw new Error('Please enter a race name.');
+    if (!cleanRunner) throw new Error("Please enter your runner's name.");
+    if (!(args.totalDistanceKm > 0 && args.totalDistanceKm <= 100)) {
+      throw new Error('Course distance must be between 0.1 and 100 km.');
+    }
+
+    const payload: Record<string, unknown> = {
+      raceName: cleanRace,
+      courseSource: args.courseSource,
+      presetCourseId: args.courseSource === 'PRESET' ? args.presetCourseId.slice(0, 64) : '',
+      totalDistanceKm: args.totalDistanceKm,
+      runnerName: cleanRunner,
+      runnerBib: cleanBib,
+      waveStartEpochMillis: Math.max(1, Math.trunc(args.waveStartEpochMillis)),
+      targetPaceSecPerKm: clamp(Math.trunc(args.targetPaceSecPerKm), 150, 900),
+      travelMode: args.travelMode,
+      trafficLevel: args.trafficLevel,
+      arrivalBufferMinutes: clamp(Math.trunc(args.arrivalBufferMinutes), 0, 60),
+      useMiles: args.useMiles,
+      initialSpots: args.initialSpots.slice(0, 12).map((spot) => ({
+        name: spot.name.trim().slice(0, 80) || 'Viewing Spot',
+        distanceKm: clamp(spot.distanceKm, 0, 100),
+        latitude: clamp(spot.latitude, -90, 90),
+        longitude: clamp(spot.longitude, -180, 180),
+        crowdNote: spot.crowdNote.trim().slice(0, 200),
+        transitTip: spot.transitTip.trim().slice(0, 200),
+        locked: Boolean(spot.locked),
+        transitMinutes: clamp(Math.trunc(spot.transitMinutes), 0, 180),
+        congestionMinutes: clamp(Math.trunc(spot.congestionMinutes), 0, 120),
+      })),
+    };
+
+    if (args.courseSource === 'GPX' && args.customRoutePoints.length > 0) {
+      payload.routePoints = args.customRoutePoints.slice(0, 100).map((pt) => ({
+        lat: clamp(pt.lat, -90, 90),
+        lng: clamp(pt.lng, -180, 180),
+        km: clamp(pt.km, 0, 100),
+      }));
+    }
+
+    const callable = httpsCallable<Record<string, unknown>, { planId?: string }>(
+      this.functions,
+      'createCheerPlan',
+    );
+    const res = await callable(payload);
+    const planId = res.data?.planId;
+    if (!planId) throw new Error('Could not confirm the new cheer plan.');
+    return planId;
+  }
+
   async joinPlanByCode(rawCode: string): Promise<string> {
     this.requireUser();
     const code = rawCode.trim().toUpperCase();

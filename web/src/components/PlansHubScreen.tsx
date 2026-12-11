@@ -25,6 +25,7 @@ interface PlansHubScreenProps {
   initialJoinCode: string | null;
   onClearInitialJoinCode: () => void;
   onOpenPlan: (planId: string) => void;
+  onCreatePlan: () => void;
   onJoinByCode: (code: string) => Promise<string>;
   onDeleteOrLeavePlan: (plan: CheerPlan) => Promise<void>;
   onSignOut: () => void;
@@ -39,6 +40,7 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
   initialJoinCode,
   onClearInitialJoinCode,
   onOpenPlan,
+  onCreatePlan,
   onJoinByCode,
   onDeleteOrLeavePlan,
   onSignOut,
@@ -113,14 +115,24 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={onCreatePlan}
+              className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[var(--primary-dark)] sm:text-sm"
+            >
+              <Plus className="h-4 w-4" />
+              <span>New Plan</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setJoinError(null);
                 setJoinOpen(true);
               }}
-              className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[var(--primary-dark)] sm:text-sm"
+              className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--foreground)] transition hover:bg-[var(--surface-variant)] sm:text-sm"
             >
-              <Ticket className="h-4 w-4" />
-              <span>Join Code</span>
+              <Ticket className="h-4 w-4 text-[var(--primary)]" />
+              <span>
+                Join<span className="hidden sm:inline"> Code</span>
+              </span>
             </button>
             <button
               type="button"
@@ -179,20 +191,30 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
               <Users className="h-6 w-6" />
             </div>
             <h3 className="font-display text-xl font-semibold text-[var(--foreground)]">
-              Join a crew plan to get started
+              Create a cheer plan or join your crew
             </h3>
             <p className="mx-auto mt-2 max-w-md text-sm text-[var(--muted)]">
-              Ask your organizer for their 6-character Milepost crew code or tap their shared join
-              link. New race plans are created in the Milepost Android app.
+              Build a marathon cheer schedule right here with preset courses or a GPX/KML track, or
+              enter a 6-character crew code to join a friend&apos;s plan.
             </p>
-            <button
-              type="button"
-              onClick={() => setJoinOpen(true)}
-              className="mt-5 inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-[var(--primary)] px-6 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-[var(--primary-dark)]"
-            >
-              <Plus className="h-4 w-4" />
-              Enter 6-Character Crew Code
-            </button>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={onCreatePlan}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-[var(--primary)] px-6 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-[var(--primary-dark)]"
+              >
+                <Plus className="h-4 w-4" />
+                Create New Plan
+              </button>
+              <button
+                type="button"
+                onClick={() => setJoinOpen(true)}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--background)] px-5 py-3 text-sm font-semibold text-[var(--foreground)] transition hover:bg-[var(--surface-variant)]"
+              >
+                <Ticket className="h-4 w-4 text-[var(--primary)]" />
+                Enter Crew Code
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
@@ -286,10 +308,6 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
           </div>
         )}
 
-        <p className="pt-2 text-center text-xs text-[var(--subtle)]">
-          Need to set up a brand-new marathon course or import a GPX route? Create it in the
-          Milepost Android app and share the 6-character code here.
-        </p>
       </main>
 
       {/* Join Crew Code Modal */}
