@@ -20,4 +20,5 @@ debug.keystore
 *-debug.log
 node_modules/
 public/assets/aistudio/
-
+*.tsbuildinfo
+web/dist/
