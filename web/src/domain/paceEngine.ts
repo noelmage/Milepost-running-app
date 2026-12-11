@@ -1,0 +1,398 @@
+import {
+  CandidateSpot,
+  CheerPlan,
+  ComputedSpotSchedule,
+  FeasibilityRating,
+  LiveRaceTelemetry,
+  RoutePoint,
+  SplitCheckIn,
+  TRAFFIC_LEVELS,
+  TRAVEL_MODES,
+  TrafficLevel,
+  TransferEstimate,
+  TravelMode,
+  ViewingSpot,
+  observationEpochMillis,
+} from './models';
+
+const EARTH_RADIUS_KM = 6371.0;
+const URBAN_DETOUR_FACTOR = 1.28;
+const MAX_INT32 = 2147483647;
+
+function toRadians(deg: number): number {
+  return (deg * Math.PI) / 180.0;
+}
+
+function clamp(value: number, minVal: number, maxVal: number): number {
+  return Math.min(maxVal, Math.max(minVal, value));
+}
+
+function roundToInt(value: number): number {
+  const rounded = Math.round(value);
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const dLat = toRadians(lat2 - lat1);
+  const dLng = toRadians(lng2 - lng1);
+  const a =
+    Math.pow(Math.sin(dLat / 2), 2) +
+    Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * Math.pow(Math.sin(dLng / 2), 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0.0, 1.0 - a)));
+  return EARTH_RADIUS_KM * c;
+}
+
+export function estimateTransfer(
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number,
+  travelMode: TravelMode,
+  trafficLevel: TrafficLevel,
+): TransferEstimate {
+  const straightKm = haversineKm(fromLat, fromLng, toLat, toLng);
+  const urbanKm = straightKm * URBAN_DETOUR_FACTOR;
+
+  const effectiveModeId: TravelMode =
+    travelMode === 'TRANSIT_WALK' && urbanKm < 1.35 ? 'WALK' : travelMode;
+  const effectiveMode = TRAVEL_MODES[effectiveModeId];
+  const traffic = TRAFFIC_LEVELS[trafficLevel];
+
+  const rawTravelMins = (urbanKm / effectiveMode.speedKmPerHour) * 60.0 + effectiveMode.baseOverheadMinutes;
+  const baseMins = clamp(Math.ceil(rawTravelMins), 3, 180);
+  const congestionExtra = clamp(
+    Math.ceil(rawTravelMins * (traffic.travelMultiplier - 1.0) + traffic.crossingPenaltyMinutes),
+    0,
+    120,
+  );
+
+  return {
+    groundDistanceKm: urbanKm,
+    baseTransitMinutes: baseMins,
+    congestionDelayMinutes: congestionExtra,
+    totalMinutes: baseMins + congestionExtra,
+  };
+}
+
+export function optimizeSpots(
+  candidates: CandidateSpot[],
+  targetPaceSecPerKm: number,
+  travelMode: TravelMode,
+  trafficLevel: TrafficLevel,
+  arrivalBufferMinutes: number,
+  maxSpots = 5,
+): Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[] {
+  const sorted = [...candidates].sort((a, b) => a.distanceKm - b.distanceKm);
+  if (sorted.length === 0) return [];
+  if (sorted.length === 1) {
+    const c = sorted[0];
+    return [
+      {
+        orderIndex: 0,
+        name: c.name,
+        distanceKm: c.distanceKm,
+        latitude: c.latitude,
+        longitude: c.longitude,
+        crowdNote: c.crowdNote,
+        transitTip: c.transitTip,
+        locked: false,
+        transitMinutes: 0,
+        congestionMinutes: 0,
+      },
+    ];
+  }
+
+  const n = sorted.length;
+  const bestScore = new Array<number>(n).fill(Number.NEGATIVE_INFINITY);
+  const prevIndex = new Array<number>(n).fill(-1);
+  const chainLength = new Array<number>(n).fill(1);
+
+  for (let i = 0; i < n; i++) {
+    bestScore[i] = sorted[i].priorityScore;
+    for (let j = 0; j < i; j++) {
+      if (chainLength[j] >= maxSpots) continue;
+      const runnerGapMin = ((sorted[i].distanceKm - sorted[j].distanceKm) * targetPaceSecPerKm) / 60.0;
+      if (runnerGapMin < 14.0) continue;
+
+      const transfer = estimateTransfer(
+        sorted[j].latitude,
+        sorted[j].longitude,
+        sorted[i].latitude,
+        sorted[i].longitude,
+        travelMode,
+        trafficLevel,
+      );
+      const margin = runnerGapMin - transfer.totalMinutes;
+      if (margin >= arrivalBufferMinutes) {
+        const comfortBonus = Math.min(margin - arrivalBufferMinutes, 18.0) * 0.02;
+        const score = bestScore[j] + sorted[i].priorityScore + comfortBonus;
+        if (score > bestScore[i]) {
+          bestScore[i] = score;
+          prevIndex[i] = j;
+          chainLength[i] = chainLength[j] + 1;
+        }
+      }
+    }
+  }
+
+  let bestEnd = 0;
+  for (let i = 1; i < n; i++) {
+    if (bestScore[i] > bestScore[bestEnd]) {
+      bestEnd = i;
+    }
+  }
+
+  const chosen: CandidateSpot[] = [];
+  let cursor = bestEnd;
+  while (cursor !== -1) {
+    chosen.push(sorted[cursor]);
+    cursor = prevIndex[cursor];
+  }
+  chosen.reverse();
+
+  if (chosen.length === 1 && sorted.length >= 2) {
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    chosen.length = 0;
+    chosen.push(first);
+    if (last.distanceKm - first.distanceKm > 3.0) {
+      chosen.push(last);
+    }
+  }
+
+  return chosen.map((candidate, idx) => {
+    const transfer =
+      idx === 0
+        ? null
+        : estimateTransfer(
+            chosen[idx - 1].latitude,
+            chosen[idx - 1].longitude,
+            candidate.latitude,
+            candidate.longitude,
+            travelMode,
+            trafficLevel,
+          );
+    return {
+      orderIndex: idx,
+      name: candidate.name,
+      distanceKm: candidate.distanceKm,
+      latitude: candidate.latitude,
+      longitude: candidate.longitude,
+      crowdNote: candidate.crowdNote,
+      transitTip: candidate.transitTip,
+      locked: false,
+      transitMinutes: transfer?.baseTransitMinutes ?? 0,
+      congestionMinutes: transfer?.congestionDelayMinutes ?? 0,
+    };
+  });
+}
+
+export function interpolatePointAtKm(routePoints: RoutePoint[], targetKm: number): RoutePoint {
+  if (routePoints.length === 0) return { lat: 0, lng: 0, km: 0 };
+  if (targetKm <= routePoints[0].km) return routePoints[0];
+  if (targetKm >= routePoints[routePoints.length - 1].km) return routePoints[routePoints.length - 1];
+
+  for (let i = 1; i < routePoints.length; i++) {
+    const p1 = routePoints[i - 1];
+    const p2 = routePoints[i];
+    if (targetKm >= p1.km && targetKm <= p2.km) {
+      const span = p2.km - p1.km;
+      const frac = span > 0.0001 ? (targetKm - p1.km) / span : 0.0;
+      return {
+        lat: p1.lat + (p2.lat - p1.lat) * frac,
+        lng: p1.lng + (p2.lng - p1.lng) * frac,
+        km: targetKm,
+      };
+    }
+  }
+  return routePoints[routePoints.length - 1];
+}
+
+function compareSplits(a: SplitCheckIn, b: SplitCheckIn): number {
+  if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
+  return observationEpochMillis(a) - observationEpochMillis(b);
+}
+
+export function mergeRaceSplits(shared: SplitCheckIn[], queued: SplitCheckIn[]): SplitCheckIn[] {
+  const seen = new Set<string>();
+  const combined: SplitCheckIn[] = [];
+  for (const s of [...shared, ...queued]) {
+    if (!seen.has(s.id)) {
+      seen.add(s.id);
+      combined.push(s);
+    }
+  }
+  return combined.sort(compareSplits);
+}
+
+function projectionEpochMillis(split: SplitCheckIn, plan: CheerPlan): number {
+  return split.observedAtEpochMillis > 0
+    ? split.observedAtEpochMillis
+    : plan.waveStartEpochMillis + split.elapsedSeconds * 1000;
+}
+
+function elapsedAt(plan: CheerPlan, epochMillis: number): number {
+  return clamp(Math.trunc((epochMillis - plan.waveStartEpochMillis) / 1000), 0, MAX_INT32);
+}
+
+export function computeProjectedPaceSecPerKm(
+  targetPaceSecPerKm: number,
+  splits: SplitCheckIn[],
+): number {
+  const validSplits = splits
+    .filter((s) => s.distanceKm >= 1.0 && s.elapsedSeconds > 0)
+    .sort(compareSplits);
+
+  if (validSplits.length === 0) return targetPaceSecPerKm;
+
+  const latest = validSplits[validSplits.length - 1];
+  const observedOverallPace = latest.elapsedSeconds / latest.distanceKm;
+
+  let recentSegmentPace = observedOverallPace;
+  if (validSplits.length >= 2) {
+    const prev = validSplits[validSplits.length - 2];
+    const deltaKm = latest.distanceKm - prev.distanceKm;
+    const deltaSec = latest.elapsedSeconds - prev.elapsedSeconds;
+    if (deltaKm >= 1.5 && deltaSec > 0) {
+      recentSegmentPace = deltaSec / deltaKm;
+    }
+  }
+
+  const progressWeight = clamp(latest.distanceKm / 12.0, 0.35, 0.85);
+  const observedBlend = observedOverallPace * 0.55 + recentSegmentPace * 0.45;
+  const projected = observedBlend * progressWeight + targetPaceSecPerKm * (1.0 - progressWeight);
+  return clamp(roundToInt(projected), 150, 900);
+}
+
+export function computeSchedule(
+  plan: CheerPlan,
+  spots: ViewingSpot[],
+  splits: SplitCheckIn[],
+  effectiveElapsedSeconds: number,
+): ComputedSpotSchedule[] {
+  const sortedSpots = [...spots].sort((a, b) =>
+    a.distanceKm !== b.distanceKm ? a.distanceKm - b.distanceKm : a.orderIndex - b.orderIndex,
+  );
+  const validSplits = splits.filter((s) => s.distanceKm > 0.0).sort(compareSplits);
+  const latestSplit = validSplits.length > 0 ? validSplits[validSplits.length - 1] : null;
+  const projectedPace = computeProjectedPaceSecPerKm(plan.targetPaceSecPerKm, validSplits);
+
+  let prevRunnerElapsedSec: number | null = null;
+  let prevSpot: ViewingSpot | null = null;
+
+  return sortedSpots.map((spot, idx) => {
+    let etaEpoch: number;
+    if (latestSplit !== null && spot.distanceKm > latestSplit.distanceKm) {
+      const remainingKm = spot.distanceKm - latestSplit.distanceKm;
+      etaEpoch = projectionEpochMillis(latestSplit, plan) + roundToInt(remainingKm * projectedPace) * 1000;
+    } else if (latestSplit !== null && Math.abs(spot.distanceKm - latestSplit.distanceKm) < 0.15) {
+      etaEpoch = projectionEpochMillis(latestSplit, plan);
+    } else {
+      etaEpoch = plan.waveStartEpochMillis + roundToInt(spot.distanceKm * projectedPace) * 1000;
+    }
+
+    const runnerElapsedSec = elapsedAt(plan, etaEpoch);
+
+    const priorSpot = prevSpot;
+    const transfer =
+      idx === 0 || priorSpot === null
+        ? null
+        : estimateTransfer(
+            priorSpot.latitude,
+            priorSpot.longitude,
+            spot.latitude,
+            spot.longitude,
+            plan.travelMode,
+            plan.trafficLevel,
+          );
+
+    const priorElapsedSec = prevRunnerElapsedSec;
+    const marginMinutes =
+      transfer === null || priorElapsedSec === null
+        ? plan.arrivalBufferMinutes + 10
+        : roundToInt((runnerElapsedSec - priorElapsedSec) / 60.0) - transfer.totalMinutes;
+
+    const leaveByEpoch =
+      transfer !== null
+        ? etaEpoch - (transfer.totalMinutes + plan.arrivalBufferMinutes) * 60_000
+        : etaEpoch - plan.arrivalBufferMinutes * 60_000;
+
+    let feasibility: FeasibilityRating;
+    if (idx === 0 || marginMinutes >= plan.arrivalBufferMinutes) {
+      feasibility = 'COMFORTABLE';
+    } else if (marginMinutes >= 4) {
+      feasibility = 'TIGHT';
+    } else {
+      feasibility = 'AT_RISK';
+    }
+
+    const passedByRunner = effectiveElapsedSeconds > runnerElapsedSec + 120;
+
+    prevRunnerElapsedSec = runnerElapsedSec;
+    prevSpot = spot;
+
+    return {
+      spot,
+      runnerEtaEpochMillis: etaEpoch,
+      runnerElapsedSeconds: runnerElapsedSec,
+      recommendedLeavePrevEpochMillis: leaveByEpoch,
+      estimatedTransferMinutes: transfer?.totalMinutes ?? 0,
+      baseTransitMinutes: transfer?.baseTransitMinutes ?? 0,
+      congestionDelayMinutes: transfer?.congestionDelayMinutes ?? 0,
+      marginMinutes,
+      feasibility,
+      passedByRunner,
+      distanceFromPrevKm: transfer?.groundDistanceKm ?? null,
+    };
+  });
+}
+
+export function computeTelemetry(
+  plan: CheerPlan,
+  schedule: ComputedSpotSchedule[],
+  splits: SplitCheckIn[],
+  routePoints: RoutePoint[],
+  effectiveElapsedSeconds: number,
+  previewModeActive: boolean,
+): LiveRaceTelemetry {
+  const validSplits = splits.filter((s) => s.distanceKm > 0.0).sort(compareSplits);
+  const latestSplit = validSplits.length > 0 ? validSplits[validSplits.length - 1] : null;
+  const latestElapsed = latestSplit !== null ? elapsedAt(plan, projectionEpochMillis(latestSplit, plan)) : 0;
+  const projectedPace = computeProjectedPaceSecPerKm(plan.targetPaceSecPerKm, validSplits);
+  const paceDelta = projectedPace - plan.targetPaceSecPerKm;
+
+  let estimatedKm: number;
+  if (effectiveElapsedSeconds <= 0) {
+    estimatedKm = 0.0;
+  } else if (latestSplit !== null && effectiveElapsedSeconds >= latestElapsed) {
+    const extraSec = effectiveElapsedSeconds - latestElapsed;
+    estimatedKm = clamp(latestSplit.distanceKm + extraSec / projectedPace, 0.0, plan.totalDistanceKm);
+  } else {
+    estimatedKm = clamp(effectiveElapsedSeconds / projectedPace, 0.0, plan.totalDistanceKm);
+  }
+
+  const projectedFinishSeconds =
+    latestSplit !== null
+      ? latestElapsed + roundToInt(Math.max(0.0, plan.totalDistanceKm - latestSplit.distanceKm) * projectedPace)
+      : roundToInt(plan.totalDistanceKm * projectedPace);
+
+  const runnerPosition = interpolatePointAtKm(routePoints, estimatedKm);
+  const nextSpot = schedule.find((s) => !s.passedByRunner) ?? null;
+  const minutesUntilNextSpot =
+    nextSpot !== null
+      ? Math.max(0, roundToInt((nextSpot.runnerElapsedSeconds - effectiveElapsedSeconds) / 60.0))
+      : null;
+
+  return {
+    effectiveElapsedSeconds: Math.max(0, effectiveElapsedSeconds),
+    estimatedDistanceKm: estimatedKm,
+    projectedPaceSecPerKm: projectedPace,
+    paceDeltaSecPerKm: paceDelta,
+    projectedFinishSeconds,
+    runnerPosition,
+    latestSplit,
+    nextSpot,
+    minutesUntilNextSpot,
+    previewModeActive,
+  };
+}

@@ -1,0 +1,446 @@
+{
+  "version": 1,
+  "description": "Shared ETA & Pace Projection parity fixtures verified identically by Android (Kotlin JUnit) and Web (TypeScript Vitest).",
+  "cases": [
+    {
+      "name": "boston_pre_split_live_baseline",
+      "plan": {
+        "waveStartEpochMillis": 1776693600000,
+        "targetPaceSecPerKm": 310,
+        "totalDistanceKm": 42.195,
+        "travelMode": "TRANSIT_WALK",
+        "trafficLevel": "MODERATE",
+        "arrivalBufferMinutes": 12
+      },
+      "effectiveElapsedSeconds": 1800,
+      "spots": [
+        {
+          "id": "s1",
+          "orderIndex": 0,
+          "name": "Framingham Depot",
+          "distanceKm": 10.6,
+          "latitude": 42.2793,
+          "longitude": -71.4162
+        },
+        {
+          "id": "s2",
+          "orderIndex": 1,
+          "name": "Wellesley Scream Tunnel",
+          "distanceKm": 20.4,
+          "latitude": 42.2968,
+          "longitude": -71.3059
+        },
+        {
+          "id": "s3",
+          "orderIndex": 2,
+          "name": "Heartbreak Hill Crest",
+          "distanceKm": 33,
+          "latitude": 42.3418,
+          "longitude": -71.1845
+        },
+        {
+          "id": "s4",
+          "orderIndex": 3,
+          "name": "Kenmore Square",
+          "distanceKm": 40.5,
+          "latitude": 42.3489,
+          "longitude": -71.095
+        }
+      ],
+      "splits": [],
+      "expected": {
+        "projectedPaceSecPerKm": 310,
+        "projectedFinishSeconds": 13080,
+        "spots": [
+          {
+            "id": "s1",
+            "runnerEtaEpochMillis": 1776696886000,
+            "runnerElapsedSeconds": 3286,
+            "estimatedTransferMinutes": 0,
+            "baseTransitMinutes": 0,
+            "congestionDelayMinutes": 0,
+            "marginMinutes": 22,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": false
+          },
+          {
+            "id": "s2",
+            "runnerEtaEpochMillis": 1776699924000,
+            "runnerElapsedSeconds": 6324,
+            "estimatedTransferMinutes": 73,
+            "baseTransitMinutes": 53,
+            "congestionDelayMinutes": 20,
+            "marginMinutes": -22,
+            "feasibility": "AT_RISK",
+            "passedByRunner": false
+          },
+          {
+            "id": "s3",
+            "runnerEtaEpochMillis": 1776703830000,
+            "runnerElapsedSeconds": 10230,
+            "estimatedTransferMinutes": 83,
+            "baseTransitMinutes": 61,
+            "congestionDelayMinutes": 22,
+            "marginMinutes": -18,
+            "feasibility": "AT_RISK",
+            "passedByRunner": false
+          },
+          {
+            "id": "s4",
+            "runnerEtaEpochMillis": 1776706155000,
+            "runnerElapsedSeconds": 12555,
+            "estimatedTransferMinutes": 61,
+            "baseTransitMinutes": 44,
+            "congestionDelayMinutes": 17,
+            "marginMinutes": -22,
+            "feasibility": "AT_RISK",
+            "passedByRunner": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "boston_after_single_slower_split",
+      "plan": {
+        "waveStartEpochMillis": 1776693600000,
+        "targetPaceSecPerKm": 310,
+        "totalDistanceKm": 42.195,
+        "travelMode": "TRANSIT_WALK",
+        "trafficLevel": "MODERATE",
+        "arrivalBufferMinutes": 12
+      },
+      "effectiveElapsedSeconds": 3600,
+      "spots": [
+        {
+          "id": "s1",
+          "orderIndex": 0,
+          "name": "Framingham Depot",
+          "distanceKm": 10.6,
+          "latitude": 42.2793,
+          "longitude": -71.4162
+        },
+        {
+          "id": "s2",
+          "orderIndex": 1,
+          "name": "Wellesley Scream Tunnel",
+          "distanceKm": 20.4,
+          "latitude": 42.2968,
+          "longitude": -71.3059
+        },
+        {
+          "id": "s3",
+          "orderIndex": 2,
+          "name": "Heartbreak Hill Crest",
+          "distanceKm": 33,
+          "latitude": 42.3418,
+          "longitude": -71.1845
+        }
+      ],
+      "splits": [
+        {
+          "id": "sp1",
+          "distanceKm": 10.6,
+          "elapsedSeconds": 3498,
+          "observedAtEpochMillis": 1776697098000,
+          "createdAtMillis": 1776697099000
+        }
+      ],
+      "expected": {
+        "projectedPaceSecPerKm": 327,
+        "projectedFinishSeconds": 13830,
+        "spots": [
+          {
+            "id": "s1",
+            "runnerEtaEpochMillis": 1776697098000,
+            "runnerElapsedSeconds": 3498,
+            "estimatedTransferMinutes": 0,
+            "baseTransitMinutes": 0,
+            "congestionDelayMinutes": 0,
+            "marginMinutes": 22,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": false
+          },
+          {
+            "id": "s2",
+            "runnerEtaEpochMillis": 1776700303000,
+            "runnerElapsedSeconds": 6703,
+            "estimatedTransferMinutes": 73,
+            "baseTransitMinutes": 53,
+            "congestionDelayMinutes": 20,
+            "marginMinutes": -20,
+            "feasibility": "AT_RISK",
+            "passedByRunner": false
+          },
+          {
+            "id": "s3",
+            "runnerEtaEpochMillis": 1776704423000,
+            "runnerElapsedSeconds": 10823,
+            "estimatedTransferMinutes": 83,
+            "baseTransitMinutes": 61,
+            "congestionDelayMinutes": 22,
+            "marginMinutes": -14,
+            "feasibility": "AT_RISK",
+            "passedByRunner": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "nyc_two_splits_negative_trend_and_short_hop_walk_fallback",
+      "plan": {
+        "waveStartEpochMillis": 1793545200000,
+        "targetPaceSecPerKm": 330,
+        "totalDistanceKm": 42.195,
+        "travelMode": "TRANSIT_WALK",
+        "trafficLevel": "LIGHT",
+        "arrivalBufferMinutes": 10
+      },
+      "effectiveElapsedSeconds": 6700,
+      "spots": [
+        {
+          "id": "n1",
+          "orderIndex": 0,
+          "name": "Park Slope & 9th St",
+          "distanceKm": 11.8,
+          "latitude": 40.671,
+          "longitude": -73.9885
+        },
+        {
+          "id": "n2",
+          "orderIndex": 1,
+          "name": "1st Ave & 96th St",
+          "distanceKm": 29.4,
+          "latitude": 40.7835,
+          "longitude": -73.946
+        },
+        {
+          "id": "n3",
+          "orderIndex": 2,
+          "name": "5th Ave & 90th St",
+          "distanceKm": 37.8,
+          "latitude": 40.7838,
+          "longitude": -73.958
+        }
+      ],
+      "splits": [
+        {
+          "id": "ny1",
+          "distanceKm": 11.8,
+          "elapsedSeconds": 3953,
+          "observedAtEpochMillis": 1793549153000,
+          "createdAtMillis": 1793549155000
+        },
+        {
+          "id": "ny2",
+          "distanceKm": 20,
+          "elapsedSeconds": 6577,
+          "observedAtEpochMillis": 1793551777000,
+          "createdAtMillis": 1793551780000
+        }
+      ],
+      "expected": {
+        "projectedPaceSecPerKm": 326,
+        "projectedFinishSeconds": 13813,
+        "spots": [
+          {
+            "id": "n1",
+            "runnerEtaEpochMillis": 1793549047000,
+            "runnerElapsedSeconds": 3847,
+            "estimatedTransferMinutes": 0,
+            "baseTransitMinutes": 0,
+            "congestionDelayMinutes": 0,
+            "marginMinutes": 20,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": true
+          },
+          {
+            "id": "n2",
+            "runnerEtaEpochMillis": 1793554841000,
+            "runnerElapsedSeconds": 9641,
+            "estimatedTransferMinutes": 72,
+            "baseTransitMinutes": 70,
+            "congestionDelayMinutes": 2,
+            "marginMinutes": 25,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": false
+          },
+          {
+            "id": "n3",
+            "runnerEtaEpochMillis": 1793557580000,
+            "runnerElapsedSeconds": 12380,
+            "estimatedTransferMinutes": 23,
+            "baseTransitMinutes": 21,
+            "congestionDelayMinutes": 2,
+            "marginMinutes": 23,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "rocket_city_walk_major_crush_and_tight_threshold",
+      "plan": {
+        "waveStartEpochMillis": 1797166800000,
+        "targetPaceSecPerKm": 360,
+        "totalDistanceKm": 42.195,
+        "travelMode": "WALK",
+        "trafficLevel": "MAJOR_CRUSH",
+        "arrivalBufferMinutes": 15
+      },
+      "effectiveElapsedSeconds": 0,
+      "spots": [
+        {
+          "id": "r1",
+          "orderIndex": 0,
+          "name": "Downtown Courthouse Square",
+          "distanceKm": 4.5,
+          "latitude": 34.7305,
+          "longitude": -86.5861
+        },
+        {
+          "id": "r2",
+          "orderIndex": 1,
+          "name": "Downtown / VBC Halfway",
+          "distanceKm": 21.1,
+          "latitude": 34.7285,
+          "longitude": -86.5895
+        },
+        {
+          "id": "r3",
+          "orderIndex": 2,
+          "name": "Big Spring Park",
+          "distanceKm": 41,
+          "latitude": 34.7294,
+          "longitude": -86.5882
+        }
+      ],
+      "splits": [],
+      "expected": {
+        "projectedPaceSecPerKm": 360,
+        "projectedFinishSeconds": 15190,
+        "spots": [
+          {
+            "id": "r1",
+            "runnerEtaEpochMillis": 1797168420000,
+            "runnerElapsedSeconds": 1620,
+            "estimatedTransferMinutes": 0,
+            "baseTransitMinutes": 0,
+            "congestionDelayMinutes": 0,
+            "marginMinutes": 25,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": false
+          },
+          {
+            "id": "r2",
+            "runnerEtaEpochMillis": 1797174396000,
+            "runnerElapsedSeconds": 7596,
+            "estimatedTransferMinutes": 38,
+            "baseTransitMinutes": 10,
+            "congestionDelayMinutes": 28,
+            "marginMinutes": 62,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": false
+          },
+          {
+            "id": "r3",
+            "runnerEtaEpochMillis": 1797181560000,
+            "runnerElapsedSeconds": 14760,
+            "estimatedTransferMinutes": 30,
+            "baseTransitMinutes": 6,
+            "congestionDelayMinutes": 24,
+            "marginMinutes": 89,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "chicago_bike_heavy_and_unanchored_split_fallback",
+      "plan": {
+        "waveStartEpochMillis": 1791721800000,
+        "targetPaceSecPerKm": 285,
+        "totalDistanceKm": 42.195,
+        "travelMode": "BIKE_WALK",
+        "trafficLevel": "HEAVY",
+        "arrivalBufferMinutes": 15
+      },
+      "effectiveElapsedSeconds": 4200,
+      "spots": [
+        {
+          "id": "c1",
+          "orderIndex": 0,
+          "name": "Lincoln Park / Stockton",
+          "distanceKm": 10.2,
+          "latitude": 41.9225,
+          "longitude": -87.635
+        },
+        {
+          "id": "c2",
+          "orderIndex": 1,
+          "name": "Old Town / Wells St",
+          "distanceKm": 18.2,
+          "latitude": 41.9095,
+          "longitude": -87.635
+        },
+        {
+          "id": "c3",
+          "orderIndex": 2,
+          "name": "Chinatown Gate",
+          "distanceKm": 34.4,
+          "latitude": 41.8528,
+          "longitude": -87.632
+        }
+      ],
+      "splits": [
+        {
+          "id": "ch1",
+          "distanceKm": 10.2,
+          "elapsedSeconds": 2958,
+          "observedAtEpochMillis": 0,
+          "createdAtMillis": 1791724800000
+        }
+      ],
+      "expected": {
+        "projectedPaceSecPerKm": 289,
+        "projectedFinishSeconds": 12205,
+        "spots": [
+          {
+            "id": "c1",
+            "runnerEtaEpochMillis": 1791724758000,
+            "runnerElapsedSeconds": 2958,
+            "estimatedTransferMinutes": 0,
+            "baseTransitMinutes": 0,
+            "congestionDelayMinutes": 0,
+            "marginMinutes": 25,
+            "feasibility": "COMFORTABLE",
+            "passedByRunner": true
+          },
+          {
+            "id": "c2",
+            "runnerEtaEpochMillis": 1791727070000,
+            "runnerElapsedSeconds": 5270,
+            "estimatedTransferMinutes": 32,
+            "baseTransitMinutes": 13,
+            "congestionDelayMinutes": 19,
+            "marginMinutes": 7,
+            "feasibility": "TIGHT",
+            "passedByRunner": false
+          },
+          {
+            "id": "c3",
+            "runnerEtaEpochMillis": 1791731752000,
+            "runnerElapsedSeconds": 9952,
+            "estimatedTransferMinutes": 74,
+            "baseTransitMinutes": 40,
+            "congestionDelayMinutes": 34,
+            "marginMinutes": 4,
+            "feasibility": "TIGHT",
+            "passedByRunner": false
+          }
+        ]
+      }
+    }
+  ]
+}

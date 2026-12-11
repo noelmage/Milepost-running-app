@@ -1,0 +1,286 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User, onAuthStateChanged } from 'firebase/auth';
+import { AuthScreen } from './components/AuthScreen';
+import { PlansHubScreen } from './components/PlansHubScreen';
+import { RaceDayScreen } from './components/RaceDayScreen';
+import {
+  PendingSplit,
+  PendingSplitQueue,
+  createPendingSplitId,
+} from './data/pendingSplitQueue';
+import { CheerPlan } from './domain/models';
+import {
+  captureJoinCodeFromUrl,
+  clearPendingJoinCode,
+  completeRedirectSignIn,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase/auth';
+import { MilepostFirebaseServices, initMilepostFirebase } from './firebase/client';
+import { MilepostRepository } from './firebase/repository';
+
+export const App: React.FC = () => {
+  const [services, setServices] = useState<MilepostFirebaseServices | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
+    captureJoinCodeFromUrl(),
+  );
+  const [plans, setPlans] = useState<CheerPlan[]>([]);
+  const [plansLoading, setPlansLoading] = useState(true);
+  const [plansFromCache, setPlansFromCache] = useState(false);
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(
+    () => (typeof navigator !== 'undefined' ? navigator.onLine : true),
+  );
+
+  const queueRef = useRef<PendingSplitQueue | null>(null);
+  if (!queueRef.current) {
+    queueRef.current = new PendingSplitQueue();
+  }
+  const [pendingSplits, setPendingSplits] = useState<PendingSplit[]>(() =>
+    queueRef.current!.getAll(),
+  );
+
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
+
+  // Subscribe to online/offline status
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Subscribe to PendingSplitQueue updates
+  useEffect(() => {
+    return queueRef.current!.subscribe(setPendingSplits);
+  }, []);
+
+  // Boot Firebase + Auth redirect handling
+  useEffect(() => {
+    let active = true;
+    let unsubAuth: (() => void) | null = null;
+
+    initMilepostFirebase()
+      .then(async (svc) => {
+        if (!active) return;
+        setServices(svc);
+
+        const redirectResult = await completeRedirectSignIn(svc.auth);
+        if (!active) return;
+        if (redirectResult.error) {
+          setAuthError(redirectResult.error);
+        }
+
+        unsubAuth = onAuthStateChanged(svc.auth, (nextUser) => {
+          if (!active) return;
+          setUser(nextUser);
+          setAuthReady(true);
+          if (!nextUser) {
+            setSelectedPlanId(null);
+            setPlans([]);
+          }
+        });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setBootError((err as Error)?.message || 'Failed to initialize Firebase.');
+      });
+
+    return () => {
+      active = false;
+      unsubAuth?.();
+    };
+  }, []);
+
+  const repo = useMemo(() => {
+    if (!services) return null;
+    return new MilepostRepository(services.db, services.functions, () => userRef.current);
+  }, [services]);
+
+  // Subscribe to user's plans
+  useEffect(() => {
+    if (!repo || !user) {
+      setPlansLoading(false);
+      return;
+    }
+    setPlansLoading(true);
+    return repo.subscribeMyPlans(
+      user.uid,
+      (nextPlans, fromCache) => {
+        setPlans(nextPlans);
+        setPlansFromCache(fromCache);
+        setPlansLoading(false);
+      },
+      () => {
+        setPlansLoading(false);
+      },
+    );
+  }, [repo, user]);
+
+  // Foreground / reopen / online flush for PendingSplitQueue (iOS Safari compatible)
+  const flushPendingSplits = useCallback(async () => {
+    if (!repo || !userRef.current) return;
+    await queueRef.current!.sendWaiting(
+      userRef.current.uid,
+      () => (typeof navigator !== 'undefined' ? navigator.onLine : true),
+      (split) => repo.syncSplit(split),
+    );
+  }, [repo]);
+
+  useEffect(() => {
+    if (!repo || !user) return;
+    void flushPendingSplits();
+
+    const onOnline = () => {
+      void flushPendingSplits();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void flushPendingSplits();
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void flushPendingSplits();
+      }
+    }, 30_000);
+
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [flushPendingSplits, repo, user]);
+
+  const handleQueueSplit = useCallback(
+    (args: {
+      planId: string;
+      distanceKm: number;
+      elapsedSeconds: number;
+      note: string;
+      observedAtEpochMillis: number;
+    }) => {
+      if (!userRef.current) return;
+      queueRef.current!.add({
+        id: createPendingSplitId(),
+        userId: userRef.current.uid,
+        planId: args.planId,
+        distanceKm: args.distanceKm,
+        elapsedSeconds: args.elapsedSeconds,
+        note: args.note,
+        observedAtEpochMillis: args.observedAtEpochMillis,
+      });
+      void flushPendingSplits();
+    },
+    [flushPendingSplits],
+  );
+
+  const handleRemovePendingSplit = useCallback((splitId: string) => {
+    queueRef.current!.remove([splitId]);
+  }, []);
+
+  const handleReconcileSplits = useCallback((planId: string, confirmedIds: Set<string>) => {
+    queueRef.current!.reconcileWithServer(planId, confirmedIds);
+  }, []);
+
+  const handleSignIn = async () => {
+    if (!services) return;
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithGoogle(services.auth);
+    } catch (err) {
+      setAuthError((err as Error)?.message || 'Sign-in failed. Please try again.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  if (bootError) {
+    return (
+      <div className="safe-top safe-bottom flex min-h-full items-center justify-center p-6">
+        <div className="max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center shadow-sm">
+          <h1 className="font-display text-2xl font-bold text-[var(--foreground)]">
+            Milepost Setup Needed
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">{bootError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authReady || !services || !repo) {
+    return (
+      <div className="safe-top safe-bottom flex min-h-full items-center justify-center p-6">
+        <div className="text-center">
+          <img
+            src="/icons/icon-192.png"
+            alt="Milepost"
+            className="mx-auto h-14 w-14 rounded-2xl border border-[var(--border)] shadow-xs"
+          />
+          <p className="mt-3 text-sm font-medium text-[var(--muted)]">Opening Milepost…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        pendingJoinCode={pendingJoinCode}
+        error={authError}
+        busy={signingIn}
+        onSignIn={handleSignIn}
+      />
+    );
+  }
+
+  if (selectedPlanId) {
+    return (
+      <RaceDayScreen
+        user={user}
+        planId={selectedPlanId}
+        repo={repo}
+        isOnline={isOnline}
+        pendingSplits={pendingSplits}
+        onQueueSplit={handleQueueSplit}
+        onRemovePendingSplit={handleRemovePendingSplit}
+        onReconcileSplits={handleReconcileSplits}
+        onSyncNow={flushPendingSplits}
+        onBack={() => setSelectedPlanId(null)}
+      />
+    );
+  }
+
+  return (
+    <PlansHubScreen
+      user={user}
+      plans={plans}
+      loading={plansLoading}
+      fromCache={plansFromCache}
+      isOnline={isOnline}
+      initialJoinCode={pendingJoinCode}
+      onClearInitialJoinCode={() => {
+        clearPendingJoinCode();
+        setPendingJoinCode(null);
+      }}
+      onOpenPlan={setSelectedPlanId}
+      onJoinByCode={(code) => repo.joinPlanByCode(code)}
+      onDeleteOrLeavePlan={(plan) => repo.deleteOrLeavePlan(plan)}
+      onSignOut={() => void signOutUser(services.auth)}
+    />
+  );
+};

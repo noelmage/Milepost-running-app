@@ -1,0 +1,516 @@
+import { User } from 'firebase/auth';
+import {
+  DocumentData,
+  Firestore,
+  QuerySnapshot,
+  Timestamp,
+  Unsubscribe,
+  arrayRemove,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { Functions, httpsCallable } from 'firebase/functions';
+import { PendingSplit } from '../data/pendingSplitQueue';
+import {
+  CheerPlan,
+  CrewMember,
+  CrewStatus,
+  RaceStatus,
+  RoutePoint,
+  SplitCheckIn,
+  TrafficLevel,
+  TravelMode,
+  ViewingSpot,
+  parseCourseSource,
+  parseCrewRole,
+  parseCrewStatus,
+  parseRaceStatus,
+  parseTrafficLevel,
+  parseTravelMode,
+} from '../domain/models';
+
+function toMillis(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: unknown }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  return 0;
+}
+
+function parseRoutePoints(raw: unknown): RoutePoint[] {
+  if (!Array.isArray(raw)) return [];
+  const points: RoutePoint[] = [];
+  for (const item of raw) {
+    if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const lat = typeof obj.lat === 'number' ? obj.lat : null;
+      const lng = typeof obj.lng === 'number' ? obj.lng : null;
+      const km = typeof obj.km === 'number' ? obj.km : 0;
+      if (lat !== null && lng !== null) {
+        points.push({ lat, lng, km });
+      }
+    }
+  }
+  return points;
+}
+
+function mapPlan(id: string, data: DocumentData): CheerPlan {
+  return {
+    id,
+    ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
+    memberUids: Array.isArray(data.memberUids)
+      ? data.memberUids.filter((u): u is string => typeof u === 'string')
+      : [],
+    shareCode: typeof data.shareCode === 'string' ? data.shareCode : '',
+    raceName: typeof data.raceName === 'string' ? data.raceName : 'Cheer Plan',
+    courseSource: parseCourseSource(data.courseSource),
+    presetCourseId: typeof data.presetCourseId === 'string' ? data.presetCourseId : '',
+    totalDistanceKm: typeof data.totalDistanceKm === 'number' ? data.totalDistanceKm : 42.195,
+    runnerName: typeof data.runnerName === 'string' ? data.runnerName : 'Runner',
+    runnerBib: typeof data.runnerBib === 'string' ? data.runnerBib : '',
+    waveStartEpochMillis:
+      typeof data.waveStartEpochMillis === 'number' ? data.waveStartEpochMillis : 0,
+    startTimeSetBySplit: data.startTimeSetBySplit === true,
+    targetPaceSecPerKm:
+      typeof data.targetPaceSecPerKm === 'number' ? data.targetPaceSecPerKm : 310,
+    travelMode: parseTravelMode(data.travelMode),
+    trafficLevel: parseTrafficLevel(data.trafficLevel),
+    arrivalBufferMinutes:
+      typeof data.arrivalBufferMinutes === 'number' ? data.arrivalBufferMinutes : 15,
+    useMiles: data.useMiles !== false,
+    raceStatus: parseRaceStatus(data.raceStatus),
+    routePoints: parseRoutePoints(data.routePoints),
+    createdAtMillis: toMillis(data.createdAt),
+    updatedAtMillis: toMillis(data.updatedAt),
+  };
+}
+
+function mapSpot(id: string, data: DocumentData): ViewingSpot {
+  return {
+    id,
+    orderIndex: typeof data.orderIndex === 'number' ? data.orderIndex : 0,
+    name: typeof data.name === 'string' ? data.name : 'Viewing Spot',
+    distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : 0,
+    latitude: typeof data.latitude === 'number' ? data.latitude : 0,
+    longitude: typeof data.longitude === 'number' ? data.longitude : 0,
+    crowdNote: typeof data.crowdNote === 'string' ? data.crowdNote : '',
+    transitTip: typeof data.transitTip === 'string' ? data.transitTip : '',
+    locked: data.locked === true,
+    transitMinutes: typeof data.transitMinutes === 'number' ? data.transitMinutes : 0,
+    congestionMinutes: typeof data.congestionMinutes === 'number' ? data.congestionMinutes : 0,
+    createdAtMillis: toMillis(data.createdAt),
+    updatedAtMillis: toMillis(data.updatedAt),
+  };
+}
+
+function mapSplit(id: string, data: DocumentData): SplitCheckIn {
+  return {
+    id,
+    distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : 0,
+    elapsedSeconds: typeof data.elapsedSeconds === 'number' ? data.elapsedSeconds : 0,
+    observedAtEpochMillis:
+      typeof data.observedAtEpochMillis === 'number' ? data.observedAtEpochMillis : 0,
+    recordedByUid: typeof data.recordedByUid === 'string' ? data.recordedByUid : '',
+    verifiedAuthorName:
+      typeof data.verifiedAuthorName === 'string' ? data.verifiedAuthorName : 'Crew member',
+    note: typeof data.note === 'string' ? data.note : '',
+    createdAtMillis: toMillis(data.createdAt),
+  };
+}
+
+function mapCrewMember(id: string, data: DocumentData): CrewMember {
+  return {
+    id,
+    displayName: typeof data.displayName === 'string' ? data.displayName : 'Crew Supporter',
+    role: parseCrewRole(data.role),
+    assignedSpotId: typeof data.assignedSpotId === 'string' ? data.assignedSpotId : '',
+    status: parseCrewStatus(data.status),
+    statusNote: typeof data.statusNote === 'string' ? data.statusNote : '',
+    createdAtMillis: toMillis(data.createdAt),
+    updatedAtMillis: toMillis(data.updatedAt),
+  };
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
+function spotCreatePayload(
+  spot: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>,
+  orderIndex: number,
+): Record<string, unknown> {
+  return {
+    orderIndex: clamp(Math.trunc(orderIndex), 0, 50),
+    name: spot.name.trim().slice(0, 80) || 'Viewing Spot',
+    distanceKm: clamp(spot.distanceKm, 0, 100),
+    latitude: clamp(spot.latitude, -90, 90),
+    longitude: clamp(spot.longitude, -180, 180),
+    crowdNote: spot.crowdNote.trim().slice(0, 200),
+    transitTip: spot.transitTip.trim().slice(0, 200),
+    locked: Boolean(spot.locked),
+    transitMinutes: clamp(Math.trunc(spot.transitMinutes), 0, 180),
+    congestionMinutes: clamp(Math.trunc(spot.congestionMinutes), 0, 120),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export class MilepostRepository {
+  constructor(
+    private readonly db: Firestore,
+    private readonly functions: Functions,
+    private readonly getUser: () => User | null,
+  ) {}
+
+  private requireUser(): User {
+    const u = this.getUser();
+    if (!u) throw new Error('Please sign in first.');
+    return u;
+  }
+
+  private displayName(user: User): string {
+    return (user.displayName?.trim() || user.email?.split('@')[0] || 'Crew Supporter').slice(0, 60);
+  }
+
+  subscribeMyPlans(
+    uid: string,
+    onData: (plans: CheerPlan[], fromCache: boolean) => void,
+    onError: (err: Error) => void,
+  ): Unsubscribe {
+    const q = query(
+      collection(this.db, 'cheerPlans'),
+      where('memberUids', 'array-contains', uid),
+    );
+    return onSnapshot(
+      q,
+      { includeMetadataChanges: true },
+      (snap: QuerySnapshot<DocumentData>) => {
+        const list = snap.docs
+          .map((d) => mapPlan(d.id, d.data()))
+          .sort((a, b) => (b.updatedAtMillis || b.createdAtMillis) - (a.updatedAtMillis || a.createdAtMillis));
+        onData(list, snap.metadata.fromCache);
+      },
+      onError,
+    );
+  }
+
+  subscribePlan(
+    planId: string,
+    onData: (plan: CheerPlan | null, fromCache: boolean) => void,
+    onError: (err: Error) => void,
+  ): Unsubscribe {
+    return onSnapshot(
+      doc(this.db, 'cheerPlans', planId),
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (!snap.exists()) {
+          onData(null, snap.metadata.fromCache);
+          return;
+        }
+        onData(mapPlan(snap.id, snap.data()), snap.metadata.fromCache);
+      },
+      onError,
+    );
+  }
+
+  subscribeSpots(
+    planId: string,
+    onData: (spots: ViewingSpot[]) => void,
+    onError: (err: Error) => void,
+  ): Unsubscribe {
+    const q = query(
+      collection(this.db, 'cheerPlans', planId, 'spots'),
+      orderBy('distanceKm', 'asc'),
+    );
+    return onSnapshot(
+      q,
+      (snap) => onData(snap.docs.map((d) => mapSpot(d.id, d.data()))),
+      onError,
+    );
+  }
+
+  subscribeSplits(
+    planId: string,
+    onData: (splits: SplitCheckIn[]) => void,
+    onError: (err: Error) => void,
+  ): Unsubscribe {
+    const q = query(
+      collection(this.db, 'cheerPlans', planId, 'splits'),
+      orderBy('distanceKm', 'asc'),
+    );
+    return onSnapshot(
+      q,
+      (snap) => onData(snap.docs.map((d) => mapSplit(d.id, d.data()))),
+      onError,
+    );
+  }
+
+  subscribeCrew(
+    planId: string,
+    onData: (crew: CrewMember[]) => void,
+    onError: (err: Error) => void,
+  ): Unsubscribe {
+    return onSnapshot(
+      collection(this.db, 'cheerPlans', planId, 'crew'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => mapCrewMember(d.id, d.data()))
+          .sort((a, b) => {
+            if (a.role !== b.role) return a.role === 'ORGANIZER' ? -1 : 1;
+            return a.displayName.localeCompare(b.displayName);
+          });
+        onData(list);
+      },
+      onError,
+    );
+  }
+
+  async joinPlanByCode(rawCode: string): Promise<string> {
+    this.requireUser();
+    const code = rawCode.trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(code)) {
+      throw new Error('Enter a valid 6-character crew code (letters and numbers).');
+    }
+    const callable = httpsCallable<{ code: string }, { planId?: string }>(
+      this.functions,
+      'joinCheerPlan',
+    );
+    const res = await callable({ code });
+    const planId = res.data?.planId;
+    if (!planId) throw new Error('Could not confirm crew membership.');
+    return planId;
+  }
+
+  async updateRaceStatus(
+    planId: string,
+    newStatus: RaceStatus,
+    waveStartEpochMillis?: number | null,
+  ): Promise<void> {
+    this.requireUser();
+    const payload: Record<string, unknown> = {
+      raceStatus: newStatus,
+      updatedAt: serverTimestamp(),
+    };
+    if (waveStartEpochMillis && waveStartEpochMillis > 0) {
+      payload.waveStartEpochMillis = waveStartEpochMillis;
+    }
+    await updateDoc(doc(this.db, 'cheerPlans', planId), payload);
+  }
+
+  async updatePlanTransitAndTraffic(
+    planId: string,
+    travelMode: TravelMode,
+    trafficLevel: TrafficLevel,
+    arrivalBufferMinutes: number,
+  ): Promise<void> {
+    this.requireUser();
+    await updateDoc(doc(this.db, 'cheerPlans', planId), {
+      travelMode,
+      trafficLevel,
+      arrivalBufferMinutes: clamp(Math.trunc(arrivalBufferMinutes), 0, 60),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  async updatePlanDetails(args: {
+    planId: string;
+    isOrganizer: boolean;
+    raceName: string;
+    runnerName: string;
+    runnerBib: string;
+    waveStartEpochMillis: number | null;
+    targetPaceSecPerKm: number;
+    useMiles: boolean;
+  }): Promise<void> {
+    this.requireUser();
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (args.isOrganizer) {
+      const cleanRace = args.raceName.trim().slice(0, 100);
+      const cleanRunner = args.runnerName.trim().slice(0, 60);
+      if (!cleanRace) throw new Error('Please enter a race name.');
+      if (!cleanRunner) throw new Error("Please enter your runner's name.");
+      payload.raceName = cleanRace;
+      payload.runnerName = cleanRunner;
+      payload.runnerBib = args.runnerBib.trim().slice(0, 20);
+      payload.targetPaceSecPerKm = clamp(Math.trunc(args.targetPaceSecPerKm), 150, 900);
+      payload.useMiles = args.useMiles;
+    }
+    if (args.waveStartEpochMillis !== null && args.waveStartEpochMillis > 0) {
+      payload.waveStartEpochMillis = Math.trunc(args.waveStartEpochMillis);
+    }
+    await updateDoc(doc(this.db, 'cheerPlans', args.planId), payload);
+  }
+
+  async replaceSpots(
+    planId: string,
+    existingSpotIds: string[],
+    newSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[],
+  ): Promise<void> {
+    this.requireUser();
+    const batch = writeBatch(this.db);
+    for (const oldId of existingSpotIds) {
+      if (oldId.trim()) {
+        batch.delete(doc(this.db, 'cheerPlans', planId, 'spots', oldId));
+      }
+    }
+    newSpots.slice(0, 15).forEach((spot, idx) => {
+      const ref = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
+      batch.set(ref, spotCreatePayload(spot, idx));
+    });
+    await batch.commit();
+  }
+
+  async addSpot(
+    planId: string,
+    spot: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>,
+  ): Promise<string> {
+    this.requireUser();
+    if (!spot.name.trim()) throw new Error('Spot name is required.');
+    const ref = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
+    await setDoc(ref, spotCreatePayload(spot, spot.orderIndex));
+    return ref.id;
+  }
+
+  async deleteSpot(planId: string, spotId: string): Promise<void> {
+    this.requireUser();
+    await deleteDoc(doc(this.db, 'cheerPlans', planId, 'spots', spotId));
+  }
+
+  async syncSplit(split: PendingSplit): Promise<{ removed?: boolean; startedRace?: boolean }> {
+    const user = this.requireUser();
+    if (user.uid !== split.userId) {
+      throw new Error('Cannot sync split belonging to another account.');
+    }
+    const callable = httpsCallable<
+      {
+        planId: string;
+        splitId: string;
+        distanceKm: number;
+        elapsedSeconds: number;
+        note: string;
+        observedAtEpochMillis: number;
+        expectedAuthorUid: string;
+      },
+      { removed?: boolean; startedRace?: boolean }
+    >(this.functions, 'logSplitCheckIn');
+
+    const res = await callable({
+      planId: split.planId,
+      splitId: split.id,
+      distanceKm: split.distanceKm,
+      elapsedSeconds: split.elapsedSeconds,
+      note: split.note,
+      observedAtEpochMillis: split.observedAtEpochMillis,
+      expectedAuthorUid: split.userId,
+    });
+    return res.data ?? {};
+  }
+
+  async deleteSplitCheckIn(planId: string, splitId: string): Promise<void> {
+    this.requireUser();
+    await deleteDoc(doc(this.db, 'cheerPlans', planId, 'splits', splitId));
+  }
+
+  async updateMyCrewStatus(args: {
+    planId: string;
+    assignedSpotId: string;
+    status: CrewStatus;
+    statusNote: string;
+    isOrganizer: boolean;
+  }): Promise<void> {
+    const user = this.requireUser();
+    const crewRef = doc(this.db, 'cheerPlans', args.planId, 'crew', user.uid);
+    const snap = await getDoc(crewRef);
+    const name = this.displayName(user);
+    if (snap.exists()) {
+      await updateDoc(crewRef, {
+        displayName: name,
+        assignedSpotId: args.assignedSpotId.slice(0, 128),
+        status: args.status,
+        statusNote: args.statusNote.trim().slice(0, 140),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(crewRef, {
+        displayName: name,
+        role: args.isOrganizer ? 'ORGANIZER' : 'SUPPORTER',
+        assignedSpotId: args.assignedSpotId.slice(0, 128),
+        status: args.status,
+        statusNote: args.statusNote.trim().slice(0, 140),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  async undoSpotCheckIn(planId: string, spotId: string): Promise<boolean> {
+    const user = this.requireUser();
+    const crewRef = doc(this.db, 'cheerPlans', planId, 'crew', user.uid);
+    return runTransaction(this.db, async (tx) => {
+      const snap = await tx.get(crewRef);
+      if (!snap.exists()) return false;
+      const member = mapCrewMember(snap.id, snap.data());
+      if (member.assignedSpotId !== spotId || member.status !== 'AT_SPOT') {
+        return false;
+      }
+      tx.update(crewRef, {
+        assignedSpotId: '',
+        status: 'PLANNING',
+        statusNote: '',
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    });
+  }
+
+  async rotateCrewCode(planId: string): Promise<void> {
+    this.requireUser();
+    const callable = httpsCallable<{ planId: string }, unknown>(
+      this.functions,
+      'rotateCrewCode',
+    );
+    await callable({ planId });
+  }
+
+  async removeCrewMember(planId: string, memberUid: string): Promise<void> {
+    this.requireUser();
+    const callable = httpsCallable<{ planId: string; memberUid: string }, unknown>(
+      this.functions,
+      'removeCrewMember',
+    );
+    await callable({ planId, memberUid });
+  }
+
+  async deleteOrLeavePlan(plan: CheerPlan): Promise<void> {
+    const user = this.requireUser();
+    if (plan.ownerId === user.uid) {
+      const callable = httpsCallable<{ planId: string }, unknown>(
+        this.functions,
+        'deleteCheerPlan',
+      );
+      await callable({ planId: plan.id });
+    } else {
+      const batch = writeBatch(this.db);
+      batch.delete(doc(this.db, 'cheerPlans', plan.id, 'crew', user.uid));
+      batch.update(doc(this.db, 'cheerPlans', plan.id), {
+        memberUids: arrayRemove(user.uid),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    }
+  }
+}
