@@ -14,7 +14,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -53,6 +55,7 @@ object NearbyBreakPlacesRepository {
     private const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
     private const val SEARCH_RADIUS_METERS = 700
     private const val MAX_PER_CATEGORY = 8
+    private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB cap
 
     private val overpassEndpoints = listOf(
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -164,17 +167,21 @@ object NearbyBreakPlacesRepository {
             connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
+                instanceFollowRedirects = false
                 connectTimeout = 7_000
                 readTimeout = 14_000
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "MilepostMarathonApp/1.0 (Android)")
+                setFixedLengthStreamingMode(postBody.size)
             }
             connection.outputStream.use { it.write(postBody) }
             if (connection.responseCode !in 200..299) {
                 return null
             }
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val rawBytes = connection.inputStream.use { readBoundedBytes(it, MAX_RESPONSE_BYTES) }
+                ?: return null
+            val body = rawBytes.toString(Charsets.UTF_8)
             parseOverpassJson(body, anchorLat, anchorLng)
         } catch (e: CancellationException) {
             throw e
@@ -313,7 +320,7 @@ object NearbyBreakPlacesRepository {
     }.sortedBy { it.distanceMeters }
 
     private fun readDiskCache(file: File, ignoreTtl: Boolean = false): List<NearbyBreakPlace>? {
-        if (!file.exists()) return null
+        if (!file.exists() || file.length() > MAX_RESPONSE_BYTES) return null
         if (!ignoreTtl && (System.currentTimeMillis() - file.lastModified()) > CACHE_TTL_MS) {
             return null
         }
@@ -362,9 +369,27 @@ object NearbyBreakPlacesRepository {
                     }
                 )
             }
-            file.writeText(arr.toString())
+            val serialized = arr.toString()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(serialized, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(serialized, Charsets.UTF_8)
+                tmp.delete()
+            }
         } catch (e: Exception) {
             Log.d(TAG, "Failed writing nearby places disk cache: ${e.message}")
+        }
+    }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
+        val buffer = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (true) {
+            val remaining = maxBytes - buffer.size()
+            val read = stream.read(chunk, 0, minOf(chunk.size, remaining + 1))
+            if (read == -1) return buffer.toByteArray()
+            if (read > remaining) return null
+            buffer.write(chunk, 0, read)
         }
     }
 }

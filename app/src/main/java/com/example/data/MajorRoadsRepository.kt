@@ -13,7 +13,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -91,6 +93,7 @@ object MajorRoadsRepository {
     private const val MAX_SPAN_DEG = 0.65
     private const val SECONDARY_MAX_SPAN_DEG = 0.30
     private const val SIMPLIFY_EPSILON_DEG = 0.00010
+    private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024 // 4 MB cap
 
     private val overpassEndpoints = listOf(
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -256,6 +259,7 @@ object MajorRoadsRepository {
             connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
+                instanceFollowRedirects = false
                 connectTimeout = 8_000
                 readTimeout = 16_000
                 setRequestProperty("User-Agent", "MilepostAndroid/1.0 (Marathon Supporter Map)")
@@ -267,7 +271,12 @@ object MajorRoadsRepository {
 
             val code = connection.responseCode
             if (code in 200..299) {
-                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val rawBytes = connection.inputStream.use { readBoundedBytes(it, MAX_RESPONSE_BYTES) }
+                if (rawBytes == null) {
+                    Log.w(TAG, "Overpass endpoint $endpoint exceeded response size limit")
+                    return null
+                }
+                val body = rawBytes.toString(Charsets.UTF_8)
                 val trimmed = body.trimStart()
                 if (trimmed.isEmpty() || !trimmed.startsWith("{")) {
                     Log.w(TAG, "Overpass endpoint $endpoint returned non-JSON response")
@@ -389,7 +398,7 @@ object MajorRoadsRepository {
     }
 
     private fun readDiskCache(file: File, ignoreTtl: Boolean = false): List<MajorRoadSegment>? {
-        if (!file.exists()) return null
+        if (!file.exists() || file.length() > MAX_RESPONSE_BYTES) return null
         if (!ignoreTtl && (System.currentTimeMillis() - file.lastModified()) > CACHE_TTL_MS) {
             return null
         }
@@ -453,6 +462,18 @@ object MajorRoadsRepository {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed writing road disk cache: ${e.message}")
+        }
+    }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
+        val buffer = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (true) {
+            val remaining = maxBytes - buffer.size()
+            val read = stream.read(chunk, 0, minOf(chunk.size, remaining + 1))
+            if (read == -1) return buffer.toByteArray()
+            if (read > remaining) return null
+            buffer.write(chunk, 0, read)
         }
     }
 }

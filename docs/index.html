@@ -99,7 +99,7 @@
     <header>
       <div class="kicker">Milepost Android App</div>
       <h1>Privacy Policy</h1>
-      <p class="meta">Effective Date: December 7, 2026 &middot; Package: <code>com.aistudio.milepost.kvrxqm</code></p>
+      <p class="meta">Effective Date: December 11, 2026 &middot; Package: <code>com.aistudio.milepost.kvrxqm</code></p>
     </header>
 
     <main>
@@ -121,8 +121,9 @@
         <li>
           <strong>Cheer Plan Data You Create:</strong> Information you enter into the app, including
           race names, runner names, optional bib numbers, wave start times, target pace, viewing
-          spots, crew check-in statuses, live split logs, and any course route files (GPX, KML, KMZ)
-          or public Google My Maps routes you choose to import.
+          spots, food/coffee/regroup break stops, per-person spot skip selections, crew check-in
+          statuses, live split logs, and any course route files (GPX, KML, KMZ) or public Google My
+          Maps routes you choose to import.
         </li>
       </ul>
 
@@ -155,8 +156,17 @@
           marathon course.
         </li>
         <li>
-          <strong>Google Maps (Optional Navigation Handoff):</strong> Tapping "Maps" on a viewing
-          spot opens Google Maps with the viewing spot's coordinates so you can get walking or
+          <strong>OpenStreetMap Overpass API (Map Roads &amp; Nearby Break Suggestions):</strong>
+          To draw major street context around a race course and suggest nearby coffee, food, or
+          rest stops around a chosen viewing spot, the app sends only the coarse course bounding box
+          or spot coordinates to public OpenStreetMap Overpass endpoints and caches results locally
+          on your device. No account identifiers, user names, or device GPS locations are sent.
+        </li>
+        <li>
+          <strong>Google Maps (Optional Link Resolution &amp; Navigation Handoff):</strong> If you
+          paste a Google Maps share link (such as <code>maps.app.goo.gl</code>) when adding a break
+          stop, the app resolves that link over HTTPS to extract its coordinates. Tapping "Maps" on
+          a viewing or break stop opens Google Maps with that spot's coordinates for walking or
           transit directions.
         </li>
       </ul>

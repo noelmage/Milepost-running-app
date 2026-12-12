@@ -51,7 +51,12 @@ object CheerCardExporter {
             )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Share Milepost PDF Card"))
+        val chooser = Intent.createChooser(shareIntent, "Share Milepost PDF Card").apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(chooser)
     }
 
     private fun generatePdfFile(
@@ -68,6 +73,7 @@ object CheerCardExporter {
         val outFile = File(dir, "Milepost_${safeName}_Card.pdf")
 
         val doc = PdfDocument()
+        try {
         val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create()
         val page = doc.startPage(pageInfo)
         val canvas = page.canvas
@@ -285,8 +291,10 @@ object CheerCardExporter {
         FileOutputStream(outFile).use { fos ->
             doc.writeTo(fos)
         }
-        doc.close()
         return outFile
+        } finally {
+            doc.close()
+        }
     }
 
     private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {

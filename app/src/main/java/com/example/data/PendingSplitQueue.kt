@@ -112,20 +112,26 @@ internal class PendingSplitQueue(private val preferences: SharedPreferences) {
         }
 
     private fun read(): List<PendingSplit> {
-        val array = JSONArray(preferences.getString("splits", "[]"))
-        return List(array.length()) { index ->
-            val row = array.getJSONObject(index)
-            PendingSplit(
-                id = row.getString("id"),
-                userId = row.getString("userId"),
-                planId = row.getString("planId"),
-                distanceKm = row.getDouble("distanceKm"),
-                elapsedSeconds = row.getInt("elapsedSeconds"),
-                note = row.getString("note"),
-                observedAtEpochMillis = row.getLong("observedAtEpochMillis"),
-                state = SplitSyncState.valueOf(row.getString("state"))
-            )
+        val raw = preferences.getString("splits", "[]") ?: return emptyList()
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val result = ArrayList<PendingSplit>(array.length())
+        for (index in 0 until array.length()) {
+            val row = array.optJSONObject(index) ?: continue
+            val parsed = runCatching {
+                PendingSplit(
+                    id = row.getString("id"),
+                    userId = row.getString("userId"),
+                    planId = row.getString("planId"),
+                    distanceKm = row.getDouble("distanceKm"),
+                    elapsedSeconds = row.getInt("elapsedSeconds"),
+                    note = row.getString("note"),
+                    observedAtEpochMillis = row.getLong("observedAtEpochMillis"),
+                    state = SplitSyncState.valueOf(row.getString("state"))
+                )
+            }.getOrNull()
+            if (parsed != null) result.add(parsed)
         }
+        return result
     }
 
     companion object {

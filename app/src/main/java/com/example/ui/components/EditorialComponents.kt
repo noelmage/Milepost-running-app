@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -39,15 +41,22 @@ import com.example.ui.theme.MilepostTextStyles
 
 object MapsNavigationHelper {
     fun openInMaps(context: Context, latitude: Double, longitude: Double, label: String) {
-        val encodedLabel = Uri.encode(label)
+        if (!latitude.isFinite() || !longitude.isFinite() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) {
+            Toast.makeText(context, "Invalid coordinates for this spot.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val encodedLabel = Uri.encode(label.take(100))
         val geoUri = Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude($encodedLabel)")
-        val intent = Intent(Intent.ACTION_VIEW, geoUri)
-        val resolved = intent.resolveActivity(context.packageManager)
-        if (resolved != null) {
+        val intent = Intent(Intent.ACTION_VIEW, geoUri).apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
             context.startActivity(intent)
-        } else {
+        } catch (_: ActivityNotFoundException) {
             val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$latitude,$longitude")
-            val fallback = Intent(Intent.ACTION_VIEW, webUri)
+            val fallback = Intent(Intent.ACTION_VIEW, webUri).apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             try {
                 context.startActivity(fallback)
             } catch (_: Exception) {
@@ -62,7 +71,10 @@ object MapsNavigationHelper {
             putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, body)
         }
-        context.startActivity(Intent.createChooser(intent, "Share Milepost Cheer Plan"))
+        val chooser = Intent.createChooser(intent, "Share Milepost Cheer Plan").apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(chooser) }
     }
 
     fun copyToClipboard(context: Context, label: String, text: String) {
