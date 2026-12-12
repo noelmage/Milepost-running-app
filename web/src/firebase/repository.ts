@@ -23,6 +23,7 @@ import {
 import { Functions, httpsCallable } from 'firebase/functions';
 import { PendingSplit } from '../data/pendingSplitQueue';
 import {
+  BreakCategory,
   CheerPlan,
   CrewMember,
   CrewStatus,
@@ -32,10 +33,12 @@ import {
   TrafficLevel,
   TravelMode,
   ViewingSpot,
+  parseBreakCategory,
   parseCourseSource,
   parseCrewRole,
   parseCrewStatus,
   parseRaceStatus,
+  parseSpotType,
   parseTrafficLevel,
   parseTravelMode,
 } from '../domain/models';
@@ -98,6 +101,7 @@ function mapPlan(id: string, data: DocumentData): CheerPlan {
 }
 
 function mapSpot(id: string, data: DocumentData): ViewingSpot {
+  const spotType = parseSpotType(data.spotType);
   return {
     id,
     orderIndex: typeof data.orderIndex === 'number' ? data.orderIndex : 0,
@@ -110,6 +114,16 @@ function mapSpot(id: string, data: DocumentData): ViewingSpot {
     locked: data.locked === true,
     transitMinutes: typeof data.transitMinutes === 'number' ? data.transitMinutes : 0,
     congestionMinutes: typeof data.congestionMinutes === 'number' ? data.congestionMinutes : 0,
+    spotType,
+    breakCategory: spotType === 'BREAK' ? parseBreakCategory(data.breakCategory) ?? 'COFFEE' : null,
+    plannedStayMinutes:
+      typeof data.plannedStayMinutes === 'number' && Number.isFinite(data.plannedStayMinutes)
+        ? Math.max(0, Math.min(240, Math.trunc(data.plannedStayMinutes)))
+        : 0,
+    plannedStartEpochMillis:
+      typeof data.plannedStartEpochMillis === 'number' && Number.isFinite(data.plannedStartEpochMillis)
+        ? Math.max(0, Math.trunc(data.plannedStartEpochMillis))
+        : 0,
     createdAtMillis: toMillis(data.createdAt),
     updatedAtMillis: toMillis(data.updatedAt),
   };
@@ -138,6 +152,9 @@ function mapCrewMember(id: string, data: DocumentData): CrewMember {
     assignedSpotId: typeof data.assignedSpotId === 'string' ? data.assignedSpotId : '',
     status: parseCrewStatus(data.status),
     statusNote: typeof data.statusNote === 'string' ? data.statusNote : '',
+    skippedSpotIds: Array.isArray(data.skippedSpotIds)
+      ? data.skippedSpotIds.filter((s): s is string => typeof s === 'string' && s.length > 0).slice(0, 50)
+      : [],
     createdAtMillis: toMillis(data.createdAt),
     updatedAtMillis: toMillis(data.updatedAt),
   };
@@ -151,9 +168,10 @@ function spotCreatePayload(
   spot: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>,
   orderIndex: number,
 ): Record<string, unknown> {
-  return {
+  const isBreak = spot.spotType === 'BREAK';
+  const payload: Record<string, unknown> = {
     orderIndex: clamp(Math.trunc(orderIndex), 0, 50),
-    name: spot.name.trim().slice(0, 80) || 'Viewing Spot',
+    name: spot.name.trim().slice(0, 80) || (isBreak ? 'Break Stop' : 'Viewing Spot'),
     distanceKm: clamp(spot.distanceKm, 0, 100),
     latitude: clamp(spot.latitude, -90, 90),
     longitude: clamp(spot.longitude, -180, 180),
@@ -162,9 +180,14 @@ function spotCreatePayload(
     locked: Boolean(spot.locked),
     transitMinutes: clamp(Math.trunc(spot.transitMinutes), 0, 180),
     congestionMinutes: clamp(Math.trunc(spot.congestionMinutes), 0, 120),
+    spotType: isBreak ? 'BREAK' : 'CHEER',
+    breakCategory: isBreak ? (spot.breakCategory ?? 'COFFEE') : '',
+    plannedStayMinutes: isBreak ? clamp(Math.trunc(spot.plannedStayMinutes || 25), 5, 240) : 0,
+    plannedStartEpochMillis: isBreak ? Math.max(0, Math.trunc(spot.plannedStartEpochMillis || 0)) : 0,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  return payload;
 }
 
 export class MilepostRepository {
@@ -455,6 +478,51 @@ export class MilepostRepository {
     return ref.id;
   }
 
+  async addBreakStop(args: {
+    planId: string;
+    name: string;
+    category: BreakCategory;
+    distanceKm: number;
+    latitude: number;
+    longitude: number;
+    plannedStayMinutes: number;
+    plannedStartEpochMillis: number;
+    note: string;
+    orderIndex: number;
+  }): Promise<string> {
+    this.requireUser();
+    const cleanName = args.name.trim();
+    if (!cleanName) throw new Error('Enter a name for this break stop.');
+    return this.addSpot(args.planId, {
+      orderIndex: args.orderIndex,
+      name: cleanName,
+      distanceKm: args.distanceKm,
+      latitude: args.latitude,
+      longitude: args.longitude,
+      crowdNote: args.note.trim(),
+      transitTip: '',
+      locked: false,
+      transitMinutes: 0,
+      congestionMinutes: 0,
+      spotType: 'BREAK',
+      breakCategory: args.category,
+      plannedStayMinutes: clamp(Math.trunc(args.plannedStayMinutes), 5, 240),
+      plannedStartEpochMillis: Math.max(0, Math.trunc(args.plannedStartEpochMillis)),
+    });
+  }
+
+  async updateBreakStartTime(
+    planId: string,
+    spotId: string,
+    plannedStartEpochMillis: number,
+  ): Promise<void> {
+    this.requireUser();
+    await updateDoc(doc(this.db, 'cheerPlans', planId, 'spots', spotId), {
+      plannedStartEpochMillis: Math.max(0, Math.trunc(plannedStartEpochMillis)),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   async deleteSpot(planId: string, spotId: string): Promise<void> {
     this.requireUser();
     await deleteDoc(doc(this.db, 'cheerPlans', planId, 'spots', spotId));
@@ -544,6 +612,51 @@ export class MilepostRepository {
         updatedAt: serverTimestamp(),
       });
       return true;
+    });
+  }
+
+  async toggleSkipSpot(
+    planId: string,
+    spotId: string,
+    skip: boolean,
+    isOrganizer: boolean,
+  ): Promise<void> {
+    const user = this.requireUser();
+    const cleanSpotId = spotId.trim();
+    if (!cleanSpotId) return;
+    const crewRef = doc(this.db, 'cheerPlans', planId, 'crew', user.uid);
+    const name = this.displayName(user);
+
+    await runTransaction(this.db, async (tx) => {
+      const snap = await tx.get(crewRef);
+      if (snap.exists()) {
+        const member = mapCrewMember(snap.id, snap.data());
+        const nextSkipped = skip
+          ? Array.from(new Set([...member.skippedSpotIds, cleanSpotId])).slice(0, 50)
+          : member.skippedSpotIds.filter((id) => id !== cleanSpotId);
+
+        const updates: Record<string, unknown> = {
+          skippedSpotIds: nextSkipped,
+          updatedAt: serverTimestamp(),
+        };
+        if (skip && member.assignedSpotId === cleanSpotId) {
+          updates.assignedSpotId = '';
+          updates.status = 'PLANNING';
+          updates.statusNote = '';
+        }
+        tx.update(crewRef, updates);
+      } else {
+        tx.set(crewRef, {
+          displayName: name,
+          role: isOrganizer ? 'ORGANIZER' : 'SUPPORTER',
+          assignedSpotId: '',
+          status: 'PLANNING',
+          statusNote: '',
+          skippedSpotIds: skip ? [cleanSpotId] : [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
   }
 

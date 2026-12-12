@@ -117,6 +117,10 @@ describe('Shared ETA & Pace Projection Parity Gate (Web)', () => {
         locked: false,
         transitMinutes: 0,
         congestionMinutes: 0,
+        spotType: 'CHEER',
+        breakCategory: null,
+        plannedStayMinutes: 0,
+        plannedStartEpochMillis: 0,
         createdAtMillis: 0,
         updatedAtMillis: 0,
       }));
@@ -216,3 +220,4 @@ describe('Shared ETA & Pace Projection Parity Gate (Web)', () => {
     }
   });
 });
+

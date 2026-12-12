@@ -288,37 +288,79 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       drawAnchor(fnX, fnY, 'F', '#1E1B18');
     }
 
-    // Viewing spot medallions
-    schedule.forEach((item, idx) => {
+    // Viewing spot & break stop medallions
+    let cheerCounter = 0;
+    schedule.forEach((item) => {
+      if (!item.isBreakStop) {
+        cheerCounter += 1;
+      }
       const [x, y] = project(item.spot.latitude, item.spot.longitude);
       const isSelected = item.spot.id === selectedSpotId;
-      const color = FEASIBILITY_COLORS[item.feasibility];
+      const isSkipped = item.isSkippedByMe;
+      const isBreak = item.isBreakStop;
+      const color = isSkipped
+        ? isDark
+          ? '#6E655C'
+          : '#9A8F82'
+        : isBreak
+          ? '#C98A2C'
+          : FEASIBILITY_COLORS[item.feasibility];
       const radius = isSelected ? 14 : 11;
+
+      ctx.save();
+      if (isSkipped) {
+        ctx.globalAlpha = 0.55;
+      }
 
       if (isSelected) {
         ctx.beginPath();
         ctx.arc(x, y, radius + 5, 0, Math.PI * 2);
-        ctx.fillStyle = isDark ? 'rgba(234,124,99,0.28)' : 'rgba(200,75,49,0.22)';
+        ctx.fillStyle = isBreak
+          ? 'rgba(201,138,44,0.28)'
+          : isDark
+            ? 'rgba(234,124,99,0.28)'
+            : 'rgba(200,75,49,0.22)';
         ctx.fill();
       }
 
       ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      if (isBreak) {
+        ctx.roundRect(x - radius, y - radius, radius * 2, radius * 2, 6);
+      } else {
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+      }
       ctx.fillStyle = color;
       ctx.fill();
       ctx.lineWidth = isSelected ? 3 : 2;
       ctx.strokeStyle = isDark ? '#24201C' : '#FFFDF9';
+      if (isSkipped) {
+        ctx.setLineDash([3, 2]);
+      }
       ctx.stroke();
+      ctx.setLineDash([]);
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = `700 ${isSelected ? 12 : 10}px "JetBrains Mono", monospace`;
+      ctx.font = `700 ${isSelected ? 11 : 10}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(idx + 1), x, y + 0.5);
+      const glyph = isBreak
+        ? item.spot.breakCategory === 'COFFEE'
+          ? 'C'
+          : item.spot.breakCategory === 'FOOD'
+            ? 'F'
+            : item.spot.breakCategory === 'REGROUP'
+              ? 'G'
+              : 'R'
+        : String(cheerCounter);
+      ctx.fillText(glyph, x, y + 0.5);
+      ctx.restore();
 
       // Compact label pill when selected or zoomed in
       if (isSelected || transform.zoom >= 1.55) {
-        const text = `${item.spot.name} · ${formatDistance(item.spot.distanceKm, useMiles)}`;
+        const suffix = isBreak
+          ? `${item.spot.plannedStayMinutes || 25}m Break`
+          : formatDistance(item.spot.distanceKm, useMiles);
+        const text = `${item.spot.name} · ${suffix}${isSkipped ? ' (Skipped)' : ''}`;
         ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
         const metrics = ctx.measureText(text);
         const pw = metrics.width + 12;
@@ -326,7 +368,11 @@ export const CourseMap: React.FC<CourseMapProps> = ({
         const px = x - pw / 2;
         const py = y - radius - ph - 5;
         ctx.fillStyle = isDark ? 'rgba(36,32,28,0.92)' : 'rgba(255,253,249,0.94)';
-        ctx.strokeStyle = isDark ? '#4F463D' : '#D5CBB9';
+        ctx.strokeStyle = isBreak
+          ? '#C98A2C'
+          : isDark
+            ? '#4F463D'
+            : '#D5CBB9';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(px, py, pw, ph, 6);

@@ -5,8 +5,11 @@ import {
   CheckCircle2,
   Clock,
   CloudOff,
+  Coffee,
   Compass,
   Edit3,
+  Eye,
+  EyeOff,
   Flag,
   ListChecks,
   Map as MapIcon,
@@ -20,9 +23,11 @@ import {
   Sliders,
   Timer,
   Trash2,
+  Trees,
   Undo2,
   UserMinus,
   Users,
+  Utensils,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -30,6 +35,8 @@ import {
   pendingSplitToCheckIn,
 } from '../data/pendingSplitQueue';
 import {
+  BREAK_CATEGORIES,
+  BreakCategory,
   CREW_STATUS_LABELS,
   CheerPlan,
   ComputedSpotSchedule,
@@ -44,7 +51,9 @@ import {
   TrafficLevel,
   TravelMode,
   ViewingSpot,
+  isBreakStop,
   isCrewCheckedInAt,
+  isSpotUncovered,
 } from '../domain/models';
 import {
   buildMapsNavigationUrl,
@@ -61,10 +70,11 @@ import {
   optimizeSpots,
 } from '../domain/paceEngine';
 import { findPresetCourseById, resolvePlanRoutePoints } from '../domain/presetCourses';
+import { courseCandidatesForPlan, rankSuggestions } from '../domain/suggestedSpotRanker';
 import { MilepostRepository } from '../firebase/repository';
+import { AddStopModal, AddStopTab, EditBreakTimeModal } from './AddStopModal';
 import { CourseMap } from './CourseMap';
 import {
-  AddSpotModal,
   EditPlanDetailsModal,
   LogSplitModal,
   ReoptimizeModal,
@@ -122,13 +132,19 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   // Modals
   const [logSplitOpen, setLogSplitOpen] = useState(false);
   const [addSpotPin, setAddSpotPin] = useState<RoutePoint | null>(null);
+  const [addStopInitialTab, setAddStopInitialTab] = useState<AddStopTab>('suggested');
   const [addSpotOpen, setAddSpotOpen] = useState(false);
+  const [editingBreakItem, setEditingBreakItem] = useState<ComputedSpotSchedule | null>(null);
   const [reoptOpen, setReoptOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
 
   // Crew status form
   const myMember = useMemo(() => crew.find((c) => c.id === user.uid) ?? null, [crew, user.uid]);
+  const mySkippedIds = useMemo(
+    () => new Set(myMember?.skippedSpotIds ?? []),
+    [myMember],
+  );
   const [myStatusDraft, setMyStatusDraft] = useState<CrewStatus>('PLANNING');
   const [mySpotDraft, setMySpotDraft] = useState('');
   const [myNoteDraft, setMyNoteDraft] = useState('');
@@ -212,8 +228,8 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
 
   const schedule = useMemo(() => {
     if (!plan) return [];
-    return computeSchedule(plan, spots, mergedSplits, effectiveElapsedSeconds);
-  }, [effectiveElapsedSeconds, mergedSplits, plan, spots]);
+    return computeSchedule(plan, spots, mergedSplits, effectiveElapsedSeconds, mySkippedIds, crew);
+  }, [crew, effectiveElapsedSeconds, mergedSplits, mySkippedIds, plan, spots]);
 
   const telemetry = useMemo(() => {
     if (!plan) return null;
@@ -226,6 +242,27 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       previewActive,
     );
   }, [effectiveElapsedSeconds, mergedSplits, plan, previewActive, routePoints, schedule]);
+
+  const suggestedSpots = useMemo(() => {
+    if (!plan || !telemetry) return [];
+    const candidates = courseCandidatesForPlan(
+      plan.presetCourseId,
+      routePoints,
+      plan.totalDistanceKm,
+      plan.useMiles,
+    );
+    return rankSuggestions({
+      candidates,
+      existingSpots: spots,
+      skippedSpotIds: mySkippedIds,
+      waveStartEpochMillis: plan.waveStartEpochMillis,
+      projectedPaceSecPerKm: telemetry.projectedPaceSecPerKm,
+      travelMode: plan.travelMode,
+      trafficLevel: plan.trafficLevel,
+      arrivalBufferMinutes: plan.arrivalBufferMinutes,
+      latestSplit: telemetry.latestSplit,
+    });
+  }, [mySkippedIds, plan, routePoints, spots, telemetry]);
 
   const isOrganizer = plan?.ownerId === user.uid;
   const presetCourse = useMemo(
@@ -391,6 +428,20 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
     }
   };
 
+  const handleToggleSkipSpot = async (item: ComputedSpotSchedule) => {
+    const nextSkip = !item.isSkippedByMe;
+    try {
+      await repo.toggleSkipSpot(plan.id, item.spot.id, nextSkip, isOrganizer);
+      showToast(
+        nextSkip
+          ? `Skipped "${item.spot.name}" — your personal route updated.`
+          : `Rejoined "${item.spot.name}".`,
+      );
+    } catch (err) {
+      showToast((err as Error)?.message || 'Could not update skip status.');
+    }
+  };
+
   const handleSaveReoptimize = async (args: {
     travelMode: TravelMode;
     trafficLevel: TrafficLevel;
@@ -412,12 +463,10 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         args.arrivalBufferMinutes,
         5,
       );
-      await repo.replaceSpots(
-        plan.id,
-        spots.map((s) => s.id),
-        optimized,
-      );
-      showToast('Itinerary re-optimized for new transit & crowd settings!');
+      // Preserve user-added break stops while replacing cheer stops
+      const cheerIdsToReplace = spots.filter((s) => !isBreakStop(s)).map((s) => s.id);
+      await repo.replaceSpots(plan.id, cheerIdsToReplace, optimized);
+      showToast('Cheer stations re-optimized (break stops preserved)!');
     } else {
       showToast('Transit & crowd settings updated.');
     }
@@ -599,7 +648,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setReoptOpen(true)}
@@ -612,6 +661,19 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             type="button"
             onClick={() => {
               setAddSpotPin(null);
+              setAddStopInitialTab('break');
+              setAddSpotOpen(true);
+            }}
+            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-container)] px-3 text-xs font-semibold text-[var(--on-accent-container)]"
+          >
+            <Coffee className="h-3.5 w-3.5" />
+            Break
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddSpotPin(null);
+              setAddStopInitialTab('suggested');
               setAddSpotOpen(true);
             }}
             className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--primary)]/40 bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)]"
@@ -629,189 +691,484 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {schedule.map((item, idx) => {
-            const checkedInCrew = crew.filter((c) => isCrewCheckedInAt(c, item.spot.id));
-            const amIHere = myMember ? isCrewCheckedInAt(myMember, item.spot.id) : false;
-            const mySplitHere = findSpotSplitByMe(item.spot);
-            const isSelected = selectedSpotId === item.spot.id;
+          {(() => {
+            let cheerNumber = 0;
+            return schedule.map((item) => {
+              if (!item.isBreakStop) {
+                cheerNumber += 1;
+              }
+              const displayCheerNum = cheerNumber;
+              const amIHere = myMember ? isCrewCheckedInAt(myMember, item.spot.id) : false;
+              const isSelected = selectedSpotId === item.spot.id;
+              const { attendingMembers, checkedInMembers, skippingMembers } = item.crewCoverage;
+              const uncovered = !item.isBreakStop && isSpotUncovered(item.crewCoverage);
 
-            const badgeClass =
-              item.feasibility === 'COMFORTABLE'
-                ? 'bg-[var(--secondary-container)] text-[var(--on-secondary-container)]'
-                : item.feasibility === 'TIGHT'
-                  ? 'bg-[var(--accent-container)] text-[var(--on-accent-container)]'
-                  : 'bg-[var(--destructive-container)] text-[var(--on-destructive-container)]';
+              const badgeClass =
+                item.feasibility === 'COMFORTABLE'
+                  ? 'bg-[var(--secondary-container)] text-[var(--on-secondary-container)]'
+                  : item.feasibility === 'TIGHT'
+                    ? 'bg-[var(--accent-container)] text-[var(--on-accent-container)]'
+                    : 'bg-[var(--destructive-container)] text-[var(--on-destructive-container)]';
 
-            return (
-              <article
-                key={item.spot.id}
-                onClick={() => setSelectedSpotId(item.spot.id)}
-                className={`rounded-2xl border bg-[var(--surface)] p-4 transition ${
-                  isSelected
-                    ? 'border-[var(--primary)] ring-2 ring-[var(--primary)]/20'
-                    : 'border-[var(--border)]'
-                } ${item.passedByRunner ? 'opacity-75' : ''}`}
-              >
-                {/* Header */}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <span
-                      className={`font-mono-num flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${
-                        item.feasibility === 'COMFORTABLE'
-                          ? 'bg-[var(--secondary)]'
-                          : item.feasibility === 'TIGHT'
-                            ? 'bg-[var(--accent)]'
-                            : 'bg-[var(--destructive)]'
-                      }`}
-                    >
-                      {idx + 1}
-                    </span>
-                    <div>
-                      <h3 className="font-display text-base leading-snug font-bold text-[var(--foreground)]">
-                        {item.spot.name}
-                      </h3>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
-                        <span className="font-mono-num font-semibold text-[var(--foreground)]">
-                          {formatDistance(item.spot.distanceKm, plan.useMiles)}
+              const renderBreakIcon = (cat: BreakCategory | null) => {
+                switch (cat) {
+                  case 'FOOD':
+                    return <Utensils className="h-4 w-4" />;
+                  case 'REGROUP':
+                    return <Users className="h-4 w-4" />;
+                  case 'REST':
+                    return <Trees className="h-4 w-4" />;
+                  default:
+                    return <Coffee className="h-4 w-4" />;
+                }
+              };
+
+              /* ── Break Stop Card ── */
+              if (item.isBreakStop) {
+                const catCfg = BREAK_CATEGORIES[item.spot.breakCategory ?? 'COFFEE'];
+                const arriveEpoch = item.breakArriveEpochMillis ?? item.runnerEtaEpochMillis;
+                const stayMins = item.spot.plannedStayMinutes || catCfg.defaultStayMinutes;
+
+                return (
+                  <article
+                    key={item.spot.id}
+                    onClick={() => setSelectedSpotId(item.spot.id)}
+                    className={`rounded-2xl border p-4 transition ${
+                      item.isSkippedByMe
+                        ? 'border-dashed border-[var(--border)] bg-[var(--surface)]/75 opacity-70'
+                        : isSelected
+                          ? 'border-[var(--accent)] bg-[var(--surface)] ring-2 ring-[var(--accent)]/25'
+                          : 'border-[var(--accent)]/45 bg-[var(--surface)]'
+                    } ${item.passedByRunner && !item.isSkippedByMe ? 'opacity-80' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white ${
+                            item.isSkippedByMe ? 'bg-[var(--muted)]' : 'bg-[var(--accent)]'
+                          }`}
+                        >
+                          {renderBreakIcon(item.spot.breakCategory)}
                         </span>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}>
-                          {FEASIBILITY_LABELS[item.feasibility]}
-                          {idx > 0 ? ` (${item.marginMinutes >= 0 ? '+' : ''}${item.marginMinutes}m)` : ''}
-                        </span>
-                        {item.passedByRunner ? (
-                          <span className="rounded-full bg-[var(--surface-variant)] px-2 py-0.5 text-[10px] font-semibold text-[var(--muted)]">
-                            Passed
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-full bg-[var(--accent-container)] px-2 py-0.5 text-[10px] font-bold text-[var(--on-accent-container)] uppercase">
+                              {catCfg.shortLabel} Break · {stayMins}m
+                            </span>
+                            {item.isSkippedByMe ? (
+                              <span className="rounded-full bg-[var(--surface-variant)] px-2 py-0.5 text-[10px] font-bold text-[var(--muted)]">
+                                Skipped by you
+                              </span>
+                            ) : null}
+                          </div>
+                          <h3 className="font-display mt-1 text-base leading-snug font-bold text-[var(--foreground)]">
+                            {item.spot.name}
+                          </h3>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div className="font-mono-num text-base font-bold text-[var(--foreground)]">
+                          {formatClockTime(arriveEpoch)}
+                        </div>
+                        <div className="font-mono-num text-[11px] text-[var(--muted)]">
+                          {item.recommendedLeavePrevEpochMillis !== null && !item.isSkippedByMe
+                            ? `Leave ${formatClockTime(item.recommendedLeavePrevEpochMillis)}`
+                            : 'Meetup'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Transfer & Break Window Feedback */}
+                    {!item.isSkippedByMe && item.previousAttendedSpotName && item.estimatedTransferMinutes > 0 ? (
+                      <div className="mt-2.5 rounded-xl bg-[var(--background)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
+                        From {item.previousAttendedSpotName}:{' '}
+                        <strong className="font-mono-num text-[var(--foreground)]">
+                          {item.estimatedTransferMinutes}m
+                        </strong>{' '}
+                        ({item.baseTransitMinutes}m move + {item.congestionDelayMinutes}m crowd)
+                      </div>
+                    ) : null}
+
+                    {!item.isSkippedByMe && item.breakAvailableMinutes !== null && item.nextAttendedCheerSpotName ? (
+                      <div
+                        className={`mt-2 rounded-xl px-3 py-1.5 text-[11px] font-medium ${
+                          item.breakExceedsWindow
+                            ? 'bg-[var(--destructive-container)] text-[var(--on-destructive-container)]'
+                            : 'bg-[var(--secondary-container)]/70 text-[var(--on-secondary-container)]'
+                        }`}
+                      >
+                        {item.breakExceedsWindow
+                          ? `Tight window: ~${Math.max(0, item.breakAvailableMinutes)}m available before leaving for ${item.nextAttendedCheerSpotName}`
+                          : `Comfortable: ~${item.breakAvailableMinutes}m available before leaving for ${item.nextAttendedCheerSpotName}`}
+                      </div>
+                    ) : null}
+
+                    {item.spot.crowdNote ? (
+                      <p className="mt-2 text-xs leading-relaxed text-[var(--muted)]">
+                        {item.spot.crowdNote}
+                      </p>
+                    ) : null}
+
+                    {/* Crew Coverage Row */}
+                    {crew.length > 0 ? (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        {checkedInMembers.map((member) => (
+                          <span
+                            key={member.id}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--secondary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--on-secondary-container)]"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            {member.displayName}
+                          </span>
+                        ))}
+                        {attendingMembers.length > checkedInMembers.length ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-variant)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted)]">
+                            <Users className="h-3 w-3" />
+                            {attendingMembers.length} going
+                          </span>
+                        ) : null}
+                        {skippingMembers.length > 0 ? (
+                          <span className="rounded-full bg-[var(--surface-variant)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                            {skippingMembers.length} skipping
                           </span>
                         ) : null}
                       </div>
-                    </div>
-                  </div>
-
-                  <div className="text-right">
-                    <div className="font-mono-num text-base font-bold text-[var(--foreground)]">
-                      {formatClockTime(item.runnerEtaEpochMillis)}
-                    </div>
-                    <div className="font-mono-num text-[11px] text-[var(--muted)]">
-                      {idx === 0 ? 'Arrive' : 'Leave'}{' '}
-                      {formatClockTime(item.recommendedLeavePrevEpochMillis)}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Transfer breakdown */}
-                {idx > 0 && item.estimatedTransferMinutes > 0 ? (
-                  <div className="mt-2.5 rounded-xl bg-[var(--background)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
-                    Transfer from #{idx}:{' '}
-                    <strong className="font-mono-num text-[var(--foreground)]">
-                      {item.estimatedTransferMinutes}m
-                    </strong>{' '}
-                    ({item.baseTransitMinutes}m move + {item.congestionDelayMinutes}m crowd)
-                  </div>
-                ) : null}
-
-                {/* Notes */}
-                {item.spot.crowdNote || item.spot.transitTip ? (
-                  <div className="mt-2.5 space-y-1 text-xs leading-relaxed text-[var(--muted)]">
-                    {item.spot.crowdNote ? <p>{item.spot.crowdNote}</p> : null}
-                    {item.spot.transitTip ? (
-                      <p className="font-medium text-[var(--secondary)]">
-                        Transit: {item.spot.transitTip}
-                      </p>
                     ) : null}
-                  </div>
-                ) : null}
 
-                {/* Checked-in crew pills */}
-                {checkedInCrew.length > 0 ? (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {checkedInCrew.map((member) => (
-                      <span
-                        key={member.id}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--secondary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--on-secondary-container)]"
+                    {/* Action Row */}
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--border)]/60 pt-3">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingBreakItem(item);
+                        }}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--accent)]/50 bg-[var(--accent-container)] px-3 text-xs font-semibold text-[var(--on-accent-container)]"
                       >
-                        <CheckCircle2 className="h-3 w-3" />
-                        {member.displayName}
+                        <Clock className="h-3.5 w-3.5" />
+                        Edit Time
+                      </button>
+
+                      {!item.isSkippedByMe ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCheckInToggle(item.spot);
+                          }}
+                          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+                            amIHere
+                              ? 'bg-[var(--secondary)] text-white'
+                              : 'border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-variant)]'
+                          }`}
+                        >
+                          <MapPin className="h-3.5 w-3.5" />
+                          {amIHere ? "I'm Here (Undo)" : "I'm Here"}
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggleSkipSpot(item);
+                        }}
+                        className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+                          item.isSkippedByMe
+                            ? 'border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                            : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        {item.isSkippedByMe ? (
+                          <>
+                            <Eye className="h-3.5 w-3.5" />
+                            Rejoin
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="h-3.5 w-3.5" />
+                            Skip
+                          </>
+                        )}
+                      </button>
+
+                      <a
+                        href={buildMapsNavigationUrl(
+                          item.spot.latitude,
+                          item.spot.longitude,
+                          item.spot.name,
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
+                      >
+                        <Navigation className="h-3.5 w-3.5" />
+                        Directions
+                      </a>
+
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.spot.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          repo.deleteSpot(plan.id, item.spot.id).catch((err) =>
+                            showToast((err as Error)?.message || 'Could not remove break stop.'),
+                          );
+                        }}
+                        className="ml-auto flex h-[38px] w-[38px] items-center justify-center rounded-xl text-[var(--subtle)] hover:bg-[var(--destructive-container)] hover:text-[var(--on-destructive-container)]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </article>
+                );
+              }
+
+              /* ── Cheer Station Card ── */
+              const mySplitHere = findSpotSplitByMe(item.spot);
+              const isFirstAttended = item.previousAttendedSpotName === null;
+
+              return (
+                <article
+                  key={item.spot.id}
+                  onClick={() => setSelectedSpotId(item.spot.id)}
+                  className={`rounded-2xl border p-4 transition ${
+                    item.isSkippedByMe
+                      ? 'border-dashed border-[var(--border)] bg-[var(--surface)]/75 opacity-70'
+                      : isSelected
+                        ? 'border-[var(--primary)] bg-[var(--surface)] ring-2 ring-[var(--primary)]/20'
+                        : 'border-[var(--border)] bg-[var(--surface)]'
+                  } ${item.passedByRunner && !item.isSkippedByMe ? 'opacity-75' : ''}`}
+                >
+                  {/* Header */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <span
+                        className={`font-mono-num flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${
+                          item.isSkippedByMe
+                            ? 'bg-[var(--muted)]'
+                            : item.feasibility === 'COMFORTABLE'
+                              ? 'bg-[var(--secondary)]'
+                              : item.feasibility === 'TIGHT'
+                                ? 'bg-[var(--accent)]'
+                                : 'bg-[var(--destructive)]'
+                        }`}
+                      >
+                        {displayCheerNum}
                       </span>
-                    ))}
+                      <div>
+                        <h3 className="font-display text-base leading-snug font-bold text-[var(--foreground)]">
+                          {item.spot.name}
+                        </h3>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted)]">
+                          <span className="font-mono-num font-semibold text-[var(--foreground)]">
+                            {formatDistance(item.spot.distanceKm, plan.useMiles)}
+                          </span>
+                          {item.isSkippedByMe ? (
+                            <span className="rounded-full bg-[var(--surface-variant)] px-2 py-0.5 text-[10px] font-bold text-[var(--muted)]">
+                              Skipped by you
+                            </span>
+                          ) : (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}
+                            >
+                              {FEASIBILITY_LABELS[item.feasibility]}
+                              {!isFirstAttended
+                                ? ` (${item.marginMinutes >= 0 ? '+' : ''}${item.marginMinutes}m)`
+                                : ''}
+                            </span>
+                          )}
+                          {item.passedByRunner ? (
+                            <span className="rounded-full bg-[var(--surface-variant)] px-2 py-0.5 text-[10px] font-semibold text-[var(--muted)]">
+                              Passed
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <div className="font-mono-num text-base font-bold text-[var(--foreground)]">
+                        {formatClockTime(item.runnerEtaEpochMillis)}
+                      </div>
+                      {!item.isSkippedByMe && item.recommendedLeavePrevEpochMillis !== null ? (
+                        <div className="font-mono-num text-[11px] text-[var(--muted)]">
+                          {isFirstAttended ? 'Arrive' : 'Leave'}{' '}
+                          {formatClockTime(item.recommendedLeavePrevEpochMillis)}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-[var(--muted)]">Runner ETA</div>
+                      )}
+                    </div>
                   </div>
-                ) : null}
 
-                {/* Action Row */}
-                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--border)]/60 pt-3">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleCheckInToggle(item.spot);
-                    }}
-                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
-                      amIHere
-                        ? 'bg-[var(--secondary)] text-white'
-                        : 'border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-variant)]'
-                    }`}
-                  >
-                    <MapPin className="h-3.5 w-3.5" />
-                    {amIHere ? "I'm Here (Undo)" : "I'm Here"}
-                  </button>
+                  {/* Transfer breakdown */}
+                  {!item.isSkippedByMe &&
+                  item.previousAttendedSpotName &&
+                  item.estimatedTransferMinutes > 0 ? (
+                    <div className="mt-2.5 rounded-xl bg-[var(--background)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
+                      Transfer from {item.previousAttendedSpotName}:{' '}
+                      <strong className="font-mono-num text-[var(--foreground)]">
+                        {item.estimatedTransferMinutes}m
+                      </strong>{' '}
+                      ({item.baseTransitMinutes}m move + {item.congestionDelayMinutes}m crowd)
+                    </div>
+                  ) : null}
 
-                  {mySplitHere ? (
+                  {/* Notes */}
+                  {item.spot.crowdNote || item.spot.transitTip ? (
+                    <div className="mt-2.5 space-y-1 text-xs leading-relaxed text-[var(--muted)]">
+                      {item.spot.crowdNote ? <p>{item.spot.crowdNote}</p> : null}
+                      {item.spot.transitTip ? (
+                        <p className="font-medium text-[var(--secondary)]">
+                          Transit: {item.spot.transitTip}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* Live Crew Coverage Badges */}
+                  {crew.length > 0 ? (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      {uncovered ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--destructive-container)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--on-destructive-container)]">
+                          <AlertTriangle className="h-3 w-3" />
+                          No one covering
+                        </span>
+                      ) : null}
+                      {checkedInMembers.map((member) => (
+                        <span
+                          key={member.id}
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--secondary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--on-secondary-container)]"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          {member.displayName}
+                        </span>
+                      ))}
+                      {!uncovered &&
+                      (crew.length > 1 || skippingMembers.length > 0) &&
+                      attendingMembers.length > checkedInMembers.length ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-variant)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted)]">
+                          <Users className="h-3 w-3" />
+                          {attendingMembers.length} covering
+                        </span>
+                      ) : null}
+                      {skippingMembers.length > 0 ? (
+                        <span className="rounded-full bg-[var(--surface-variant)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                          {skippingMembers.length} skipping
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* Action Row */}
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--border)]/60 pt-3">
+                    {!item.isSkippedByMe ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCheckInToggle(item.spot);
+                          }}
+                          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+                            amIHere
+                              ? 'bg-[var(--secondary)] text-white'
+                              : 'border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-variant)]'
+                          }`}
+                        >
+                          <MapPin className="h-3.5 w-3.5" />
+                          {amIHere ? "I'm Here (Undo)" : "I'm Here"}
+                        </button>
+
+                        {mySplitHere ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleUndoSplit(mySplitHere);
+                            }}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-container)] px-3 text-xs font-semibold text-[var(--on-accent-container)]"
+                          >
+                            <Undo2 className="h-3.5 w-3.5" />
+                            Undo Passed
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleJustPassedSpot(item);
+                            }}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--primary)]/40 bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)] hover:opacity-90"
+                          >
+                            <Clock className="h-3.5 w-3.5" />
+                            Just Passed
+                          </button>
+                        )}
+                      </>
+                    ) : null}
+
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleUndoSplit(mySplitHere);
+                        void handleToggleSkipSpot(item);
                       }}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--accent)] bg-[var(--accent-container)] px-3 text-xs font-semibold text-[var(--on-accent-container)]"
+                      className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+                        item.isSkippedByMe
+                          ? 'border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                          : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)] hover:text-[var(--foreground)]'
+                      }`}
                     >
-                      <Undo2 className="h-3.5 w-3.5" />
-                      Undo Passed
+                      {item.isSkippedByMe ? (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          Rejoin Spot
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" />
+                          Skip
+                        </>
+                      )}
                     </button>
-                  ) : (
+
+                    <a
+                      href={buildMapsNavigationUrl(
+                        item.spot.latitude,
+                        item.spot.longitude,
+                        item.spot.name,
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
+                    >
+                      <Navigation className="h-3.5 w-3.5" />
+                      Directions
+                    </a>
+
                     <button
                       type="button"
+                      aria-label={`Remove ${item.spot.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleJustPassedSpot(item);
+                        repo.deleteSpot(plan.id, item.spot.id).catch((err) =>
+                          showToast((err as Error)?.message || 'Could not remove spot.'),
+                        );
                       }}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--primary)]/40 bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)] hover:opacity-90"
+                      className="ml-auto flex h-[38px] w-[38px] items-center justify-center rounded-xl text-[var(--subtle)] hover:bg-[var(--destructive-container)] hover:text-[var(--on-destructive-container)]"
                     >
-                      <Clock className="h-3.5 w-3.5" />
-                      Just Passed
+                      <Trash2 className="h-4 w-4" />
                     </button>
-                  )}
-
-                  <a
-                    href={buildMapsNavigationUrl(
-                      item.spot.latitude,
-                      item.spot.longitude,
-                      item.spot.name,
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
-                  >
-                    <Navigation className="h-3.5 w-3.5" />
-                    Directions
-                  </a>
-
-                  <button
-                    type="button"
-                    aria-label={`Remove ${item.spot.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      repo.deleteSpot(plan.id, item.spot.id).catch((err) =>
-                        showToast((err as Error)?.message || 'Could not remove spot.'),
-                      );
-                    }}
-                    className="ml-auto flex h-[38px] w-[38px] items-center justify-center rounded-xl text-[var(--subtle)] hover:bg-[var(--destructive-container)] hover:text-[var(--on-destructive-container)]"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+                  </div>
+                </article>
+              );
+            });
+          })()}
         </div>
       )}
     </div>
@@ -1200,6 +1557,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                 onSelectSpot={setSelectedSpotId}
                 onLongPressRoute={(pt) => {
                   setAddSpotPin(pt);
+                  setAddStopInitialTab('custom');
                   setAddSpotOpen(true);
                 }}
                 className="h-[58vh] min-h-[340px] lg:h-[calc(100vh-140px)]"
@@ -1212,9 +1570,10 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                       {selectedSchedule.spot.name}
                     </div>
                     <div className="font-mono-num text-xs text-[var(--muted)]">
-                      {formatDistance(selectedSchedule.spot.distanceKm, plan.useMiles)} · ETA{' '}
-                      {formatClockTime(selectedSchedule.runnerEtaEpochMillis)} ·{' '}
-                      {FEASIBILITY_LABELS[selectedSchedule.feasibility]}
+                      {selectedSchedule.isBreakStop
+                        ? `Meet ${formatClockTime(selectedSchedule.breakArriveEpochMillis ?? selectedSchedule.runnerEtaEpochMillis)} · ${selectedSchedule.spot.plannedStayMinutes || 25}m Break`
+                        : `${formatDistance(selectedSchedule.spot.distanceKm, plan.useMiles)} · ETA ${formatClockTime(selectedSchedule.runnerEtaEpochMillis)} · ${FEASIBILITY_LABELS[selectedSchedule.feasibility]}`}
+                      {selectedSchedule.isSkippedByMe ? ' · Skipped' : ''}
                     </div>
                   </div>
                   <a
@@ -1294,23 +1653,71 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       ) : null}
 
       {addSpotOpen ? (
-        <AddSpotModal
+        <AddStopModal
           plan={plan}
           routePoints={routePoints}
+          schedule={schedule}
+          suggestions={suggestedSpots}
           pinnedPoint={addSpotPin}
+          initialTab={addStopInitialTab}
           onClose={() => {
             setAddSpotOpen(false);
             setAddSpotPin(null);
           }}
-          onSubmit={async (spot) => {
+          onAddSuggestedSpot={async (candidate) => {
+            await repo.addSpot(plan.id, {
+              orderIndex: spots.length,
+              name: candidate.name,
+              distanceKm: candidate.distanceKm,
+              latitude: candidate.latitude,
+              longitude: candidate.longitude,
+              crowdNote: candidate.crowdNote,
+              transitTip: candidate.transitTip,
+              locked: false,
+              transitMinutes: 0,
+              congestionMinutes: 0,
+              spotType: 'CHEER',
+              breakCategory: null,
+              plannedStayMinutes: 0,
+              plannedStartEpochMillis: 0,
+            });
+            showToast(`Added "${candidate.name}" to the itinerary.`);
+          }}
+          onAddCustomSpot={async (spot) => {
             await repo.addSpot(plan.id, {
               ...spot,
               orderIndex: spots.length,
               locked: false,
               transitMinutes: 0,
               congestionMinutes: 0,
+              spotType: 'CHEER',
+              breakCategory: null,
+              plannedStayMinutes: 0,
+              plannedStartEpochMillis: 0,
             });
             showToast(`Added "${spot.name}" to the itinerary.`);
+          }}
+          onAddBreakStop={async (breakArgs) => {
+            await repo.addBreakStop({
+              planId: plan.id,
+              ...breakArgs,
+              orderIndex: spots.length,
+            });
+            showToast(`Added break stop "${breakArgs.name}"!`);
+          }}
+        />
+      ) : null}
+
+      {editingBreakItem ? (
+        <EditBreakTimeModal
+          spot={editingBreakItem.spot}
+          currentMeetupEpochMillis={
+            editingBreakItem.breakArriveEpochMillis ?? editingBreakItem.runnerEtaEpochMillis
+          }
+          onClose={() => setEditingBreakItem(null)}
+          onSave={async (nextEpochMillis) => {
+            await repo.updateBreakStartTime(plan.id, editingBreakItem.spot.id, nextEpochMillis);
+            showToast(`Updated meetup time for "${editingBreakItem.spot.name}".`);
           }}
         />
       ) : null}

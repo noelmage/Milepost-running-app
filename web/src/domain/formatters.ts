@@ -1,4 +1,10 @@
-import { CheerPlan, ComputedSpotSchedule, FEASIBILITY_LABELS, KM_PER_MILE } from './models';
+import {
+  BREAK_CATEGORIES,
+  CheerPlan,
+  ComputedSpotSchedule,
+  FEASIBILITY_LABELS,
+  KM_PER_MILE,
+} from './models';
 
 export function formatClockTime(epochMillis: number): string {
   return new Date(epochMillis).toLocaleTimeString([], {
@@ -93,17 +99,39 @@ export function buildShareableItineraryText(
     lines.push(`Join Link: ${originUrl}/?code=${encodeURIComponent(plan.shareCode)}`);
   }
   lines.push('');
-  lines.push('Viewing Stations:');
+  lines.push('Race-Day Itinerary:');
   schedule.forEach((item, idx) => {
+    const skippedTag = item.isSkippedByMe ? ' [Skipped by me]' : '';
+    if (item.isBreakStop) {
+      const catLabel = item.spot.breakCategory
+        ? BREAK_CATEGORIES[item.spot.breakCategory].shortLabel
+        : 'Break';
+      const arriveEpoch = item.breakArriveEpochMillis ?? item.runnerEtaEpochMillis;
+      lines.push(
+        `${idx + 1}. [${catLabel}] ${item.spot.name} — Meet ${formatClockTime(arriveEpoch)} (${item.spot.plannedStayMinutes || 25}m)${skippedTag}`,
+      );
+      if (item.recommendedLeavePrevEpochMillis !== null && item.nextAttendedCheerSpotName) {
+        lines.push(
+          `   Leave by ${formatClockTime(item.recommendedLeavePrevEpochMillis)} for ${item.nextAttendedCheerSpotName}`,
+        );
+      }
+      if (item.spot.crowdNote.trim()) {
+        lines.push(`   Note: ${item.spot.crowdNote.trim()}`);
+      }
+      return;
+    }
+
     lines.push(
-      `${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}`,
+      `${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}${skippedTag}`,
     );
-    const verb = idx === 0 ? 'Arrive by' : 'Leave by';
-    const transferPart =
-      idx > 0 && item.estimatedTransferMinutes > 0
-        ? ` (${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd · ${FEASIBILITY_LABELS[item.feasibility]})`
-        : '';
-    lines.push(`   ${verb} ${formatClockTime(item.recommendedLeavePrevEpochMillis)}${transferPart}`);
+    if (!item.isSkippedByMe && item.recommendedLeavePrevEpochMillis !== null) {
+      const verb = item.previousAttendedSpotName === null ? 'Arrive by' : 'Leave by';
+      const transferPart =
+        item.previousAttendedSpotName !== null && item.estimatedTransferMinutes > 0
+          ? ` (${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd · ${FEASIBILITY_LABELS[item.feasibility]})`
+          : '';
+      lines.push(`   ${verb} ${formatClockTime(item.recommendedLeavePrevEpochMillis)}${transferPart}`);
+    }
     if (item.spot.crowdNote.trim()) {
       lines.push(`   Spot: ${item.spot.crowdNote.trim()}`);
     }

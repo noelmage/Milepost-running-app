@@ -81,6 +81,57 @@ export type RaceStatus = 'PLANNED' | 'LIVE' | 'FINISHED';
 export type CrewRole = 'ORGANIZER' | 'SUPPORTER';
 export type CrewStatus = 'PLANNING' | 'EN_ROUTE' | 'AT_SPOT' | 'CHEERING' | 'DONE';
 export type FeasibilityRating = 'COMFORTABLE' | 'TIGHT' | 'AT_RISK';
+export type SpotType = 'CHEER' | 'BREAK';
+export type BreakCategory = 'COFFEE' | 'FOOD' | 'REGROUP' | 'REST';
+export type SpotDifficulty = 'EASY' | 'TIGHT' | 'STRETCH';
+
+export interface BreakCategoryConfig {
+  id: BreakCategory;
+  label: string;
+  shortLabel: string;
+  defaultStayMinutes: number;
+}
+
+export const BREAK_CATEGORIES: Record<BreakCategory, BreakCategoryConfig> = {
+  COFFEE: {
+    id: 'COFFEE',
+    label: 'Coffee & Cafe',
+    shortLabel: 'Coffee',
+    defaultStayMinutes: 25,
+  },
+  FOOD: {
+    id: 'FOOD',
+    label: 'Lunch & Bites',
+    shortLabel: 'Food',
+    defaultStayMinutes: 45,
+  },
+  REGROUP: {
+    id: 'REGROUP',
+    label: 'Regroup & Hang',
+    shortLabel: 'Regroup',
+    defaultStayMinutes: 20,
+  },
+  REST: {
+    id: 'REST',
+    label: 'Rest & Warmup',
+    shortLabel: 'Rest',
+    defaultStayMinutes: 20,
+  },
+};
+
+export const BREAK_CATEGORY_LIST: BreakCategory[] = ['COFFEE', 'FOOD', 'REGROUP', 'REST'];
+
+export const SPOT_DIFFICULTY_ORDER: Record<SpotDifficulty, number> = {
+  EASY: 0,
+  TIGHT: 1,
+  STRETCH: 2,
+};
+
+export const SPOT_DIFFICULTY_LABELS: Record<SpotDifficulty, string> = {
+  EASY: 'Easy',
+  TIGHT: 'Tight',
+  STRETCH: 'Stretch',
+};
 
 export const RACE_STATUS_LABELS: Record<RaceStatus, string> = {
   PLANNED: 'Planned',
@@ -164,6 +215,10 @@ export interface ViewingSpot {
   locked: boolean;
   transitMinutes: number;
   congestionMinutes: number;
+  spotType: SpotType;
+  breakCategory: BreakCategory | null;
+  plannedStayMinutes: number;
+  plannedStartEpochMillis: number;
   createdAtMillis: number;
   updatedAtMillis: number;
 }
@@ -186,8 +241,25 @@ export interface CrewMember {
   assignedSpotId: string;
   status: CrewStatus;
   statusNote: string;
+  skippedSpotIds: string[];
   createdAtMillis: number;
   updatedAtMillis: number;
+}
+
+export interface CrewSpotCoverage {
+  attendingMembers: CrewMember[];
+  checkedInMembers: CrewMember[];
+  skippingMembers: CrewMember[];
+}
+
+export interface SuggestedSpotOption {
+  candidate: CandidateSpot;
+  difficulty: SpotDifficulty;
+  runnerEtaEpochMillis: number;
+  estimatedTransferMinutes: number;
+  limitingMarginMinutes: number;
+  reasonText: string;
+  alreadyInPlan: boolean;
 }
 
 export interface TransferEstimate {
@@ -201,7 +273,7 @@ export interface ComputedSpotSchedule {
   spot: ViewingSpot;
   runnerEtaEpochMillis: number;
   runnerElapsedSeconds: number;
-  recommendedLeavePrevEpochMillis: number;
+  recommendedLeavePrevEpochMillis: number | null;
   estimatedTransferMinutes: number;
   baseTransitMinutes: number;
   congestionDelayMinutes: number;
@@ -209,6 +281,14 @@ export interface ComputedSpotSchedule {
   feasibility: FeasibilityRating;
   passedByRunner: boolean;
   distanceFromPrevKm: number | null;
+  isSkippedByMe: boolean;
+  isBreakStop: boolean;
+  breakArriveEpochMillis: number | null;
+  breakAvailableMinutes: number | null;
+  breakExceedsWindow: boolean;
+  previousAttendedSpotName: string | null;
+  nextAttendedCheerSpotName: string | null;
+  crewCoverage: CrewSpotCoverage;
 }
 
 export interface LiveRaceTelemetry {
@@ -260,10 +340,39 @@ export function parseCrewStatus(raw: unknown): CrewStatus {
   return 'PLANNING';
 }
 
+export function parseSpotType(raw: unknown): SpotType {
+  return raw === 'BREAK' ? 'BREAK' : 'CHEER';
+}
+
+export function parseBreakCategory(raw: unknown): BreakCategory | null {
+  if (raw === 'COFFEE' || raw === 'FOOD' || raw === 'REGROUP' || raw === 'REST') return raw;
+  return null;
+}
+
+export function isBreakStop(spot: Pick<ViewingSpot, 'spotType'>): boolean {
+  return spot.spotType === 'BREAK';
+}
+
 export function observationEpochMillis(split: SplitCheckIn): number {
   return split.observedAtEpochMillis > 0 ? split.observedAtEpochMillis : split.createdAtMillis;
 }
 
 export function isCrewCheckedInAt(member: CrewMember, spotId: string): boolean {
   return member.assignedSpotId === spotId && member.status === 'AT_SPOT';
+}
+
+export function isCrewSkipping(member: CrewMember, spotId: string): boolean {
+  return spotId.length > 0 && member.skippedSpotIds.includes(spotId);
+}
+
+export function isSpotUncovered(coverage: CrewSpotCoverage): boolean {
+  return coverage.attendingMembers.length === 0 && coverage.skippingMembers.length > 0;
+}
+
+export function emptyCrewCoverage(): CrewSpotCoverage {
+  return {
+    attendingMembers: [],
+    checkedInMembers: [],
+    skippingMembers: [],
+  };
 }

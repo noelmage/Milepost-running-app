@@ -6,11 +6,15 @@ import {
   Clock,
   Flag,
   MapPin,
+  Plus,
+  RotateCcw,
   Sparkles,
   Upload,
   WifiOff,
+  X,
 } from 'lucide-react';
 import {
+  SPOT_DIFFICULTY_LABELS,
   TRAFFIC_LEVELS,
   TRAVEL_MODES,
   TrafficLevel,
@@ -28,11 +32,13 @@ import {
   MAX_PACE_SEC_PER_KM,
   MIN_PACE_SEC_PER_KM,
   computePaceFromStartAndFinish,
+  estimateTransfer,
   optimizeSpots,
   projectedFinishClockTime,
 } from '../domain/paceEngine';
 import { PRESET_COURSES, findPresetCourseById } from '../domain/presetCourses';
 import { ParsedRouteCourse, parseRouteXml } from '../domain/routeParser';
+import { rankSuggestions } from '../domain/suggestedSpotRanker';
 import { MilepostRepository } from '../firebase/repository';
 
 interface CreatePlanScreenProps {
@@ -172,18 +178,101 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
 
   const projectedDurationSeconds = Math.round(activeTotalDistanceKm * effectivePaceSecPerKm);
 
-  const previewSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[] = useMemo(
+  const [customSelectedNames, setCustomSelectedNames] = useState<string[] | null>(null);
+  const [showSpotPicker, setShowSpotPicker] = useState(false);
+
+  const autoPreviewSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[] =
+    useMemo(
+      () =>
+        optimizeSpots(
+          activeCandidates,
+          effectivePaceSecPerKm,
+          travelMode,
+          trafficLevel,
+          arrivalBufferMinutes,
+          5,
+        ),
+      [activeCandidates, effectivePaceSecPerKm, travelMode, trafficLevel, arrivalBufferMinutes],
+    );
+
+  const previewSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[] = useMemo(() => {
+    if (customSelectedNames === null) return autoPreviewSpots;
+    const chosen = activeCandidates
+      .filter((c) => customSelectedNames.includes(c.name))
+      .sort((a, b) => a.distanceKm - b.distanceKm)
+      .slice(0, 12);
+    return chosen.map((candidate, idx) => {
+      const transfer =
+        idx === 0
+          ? null
+          : estimateTransfer(
+              chosen[idx - 1].latitude,
+              chosen[idx - 1].longitude,
+              candidate.latitude,
+              candidate.longitude,
+              travelMode,
+              trafficLevel,
+            );
+      return {
+        orderIndex: idx,
+        name: candidate.name,
+        distanceKm: candidate.distanceKm,
+        latitude: candidate.latitude,
+        longitude: candidate.longitude,
+        crowdNote: candidate.crowdNote,
+        transitTip: candidate.transitTip,
+        locked: false,
+        transitMinutes: transfer?.baseTransitMinutes ?? 0,
+        congestionMinutes: transfer?.congestionDelayMinutes ?? 0,
+        spotType: 'CHEER',
+        breakCategory: null,
+        plannedStayMinutes: 0,
+        plannedStartEpochMillis: 0,
+      };
+    });
+  }, [activeCandidates, autoPreviewSpots, customSelectedNames, trafficLevel, travelMode]);
+
+  const rankedCandidateOptions = useMemo(
     () =>
-      optimizeSpots(
-        activeCandidates,
-        effectivePaceSecPerKm,
+      rankSuggestions({
+        candidates: activeCandidates,
+        existingSpots: previewSpots.map((s, i) => ({
+          id: `preview-${i}`,
+          name: s.name,
+          distanceKm: s.distanceKm,
+          latitude: s.latitude,
+          longitude: s.longitude,
+          spotType: 'CHEER',
+        })),
+        skippedSpotIds: new Set(),
+        waveStartEpochMillis,
+        projectedPaceSecPerKm: effectivePaceSecPerKm,
         travelMode,
         trafficLevel,
         arrivalBufferMinutes,
-        5,
-      ),
-    [activeCandidates, effectivePaceSecPerKm, travelMode, trafficLevel, arrivalBufferMinutes],
+      }),
+    [
+      activeCandidates,
+      arrivalBufferMinutes,
+      effectivePaceSecPerKm,
+      previewSpots,
+      trafficLevel,
+      travelMode,
+      waveStartEpochMillis,
+    ],
   );
+
+  const toggleCandidateSelection = (candidateName: string) => {
+    const baseNames =
+      customSelectedNames !== null ? customSelectedNames : autoPreviewSpots.map((s) => s.name);
+    if (baseNames.includes(candidateName)) {
+      if (baseNames.length <= 1) return;
+      setCustomSelectedNames(baseNames.filter((n) => n !== candidateName));
+    } else {
+      if (baseNames.length >= 12) return;
+      setCustomSelectedNames([...baseNames, candidateName]);
+    }
+  };
 
   const handleSelectPreset = (presetId: string) => {
     const preset = findPresetCourseById(presetId);
@@ -191,6 +280,7 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
     setCourseSource('PRESET');
     setSelectedPresetId(preset.id);
     setRaceName(preset.name);
+    setCustomSelectedNames(null);
     setRouteError(null);
     setSaveError(null);
   };
@@ -206,6 +296,7 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
       setParsedRoute(parsed);
       setCourseSource('GPX');
       setRaceName(parsed.name);
+      setCustomSelectedNames(null);
     } catch (err) {
       setRouteError((err as Error)?.message || 'Could not parse route file (.gpx or .kml).');
     }
@@ -769,19 +860,41 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
           </div>
         </section>
 
-        {/* Section 4: Optimized Viewing Itinerary Preview */}
+        {/* Section 4: Optimized Viewing Itinerary Preview & Spot Customizer */}
         <section className="space-y-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xs sm:p-6">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="editorial-kicker text-[var(--primary)]">Live Preview</p>
               <h2 className="font-display text-xl font-bold text-[var(--foreground)]">
-                Optimized Viewing Stations ({previewSpots.length})
+                Viewing Stations ({previewSpots.length})
               </h2>
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--secondary-container)] px-2.5 py-1 text-[11px] font-bold text-[var(--on-secondary-container)]">
-              <Sparkles className="h-3.5 w-3.5" />
-              Auto-routed
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {customSelectedNames !== null ? (
+                <button
+                  type="button"
+                  onClick={() => setCustomSelectedNames(null)}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--background)] px-2.5 text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--foreground)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset Auto-Routed
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--secondary-container)] px-2.5 py-1 text-[11px] font-bold text-[var(--on-secondary-container)]">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Auto-routed
+                </span>
+              )}
+              {activeCandidates.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowSpotPicker((v) => !v)}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--primary-container)] px-3 text-[11px] font-bold text-[var(--on-primary-container)]"
+                >
+                  {showSpotPicker ? 'Done Picking' : 'Customize Spots'}
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -793,12 +906,14 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
                   key={`${spot.name}-${idx}`}
                   className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-3"
                 >
-                  <div className="flex items-start gap-2.5">
+                  <div className="flex min-w-0 items-start gap-2.5">
                     <span className="font-mono-num mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--primary-container)] text-xs font-bold text-[var(--on-primary-container)]">
                       {idx + 1}
                     </span>
-                    <div>
-                      <div className="text-sm font-bold text-[var(--foreground)]">{spot.name}</div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-[var(--foreground)]">
+                        {spot.name}
+                      </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[var(--muted)]">
                         <span className="inline-flex items-center gap-1">
                           <MapPin className="h-3 w-3" />
@@ -812,19 +927,92 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
                       </div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-[var(--subtle)]">Runner ETA</div>
-                    <div className="font-mono-num text-sm font-bold text-[var(--foreground)]">
-                      {formatClockTime(etaMs)}
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div className="text-right">
+                      <div className="text-[11px] text-[var(--subtle)]">Runner ETA</div>
+                      <div className="font-mono-num text-sm font-bold text-[var(--foreground)]">
+                        {formatClockTime(etaMs)}
+                      </div>
                     </div>
+                    {previewSpots.length > 1 ? (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${spot.name}`}
+                        onClick={() => toggleCandidateSelection(spot.name)}
+                        className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--muted)] hover:bg-[var(--destructive-container)] hover:text-[var(--on-destructive-container)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {/* Difficulty-Ranked Suggested Cheering Points Picker */}
+          {showSpotPicker ? (
+            <div className="space-y-2 rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[var(--foreground)]">
+                  Suggested Cheering Points ({activeCandidates.length})
+                </span>
+                <span className="text-[11px] text-[var(--muted)]">Ranked by reachability</span>
+              </div>
+              <div className="max-h-72 space-y-1.5 overflow-y-auto pr-0.5">
+                {rankedCandidateOptions.map((opt) => {
+                  const isSelected = previewSpots.some((s) => s.name === opt.candidate.name);
+                  const diffClass =
+                    opt.difficulty === 'EASY'
+                      ? 'bg-[var(--secondary-container)] text-[var(--on-secondary-container)]'
+                      : opt.difficulty === 'TIGHT'
+                        ? 'bg-[var(--accent-container)] text-[var(--on-accent-container)]'
+                        : 'bg-[var(--destructive-container)] text-[var(--on-destructive-container)]';
+                  return (
+                    <button
+                      key={`${opt.candidate.name}-${opt.candidate.distanceKm}`}
+                      type="button"
+                      onClick={() => toggleCandidateSelection(opt.candidate.name)}
+                      className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition ${
+                        isSelected
+                          ? 'border-[var(--primary)] bg-[var(--primary-container)]/50'
+                          : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--primary)]/50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-[var(--foreground)]">
+                            {opt.candidate.name}
+                          </span>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${diffClass}`}>
+                            {SPOT_DIFFICULTY_LABELS[opt.difficulty]}
+                          </span>
+                        </div>
+                        <div className="font-mono-num text-[11px] text-[var(--muted)]">
+                          {formatDistance(opt.candidate.distanceKm, useMiles)} · ETA{' '}
+                          {formatClockTime(opt.runnerEtaEpochMillis)}
+                        </div>
+                        <div className="text-[11px] text-[var(--muted)]">{opt.reasonText}</div>
+                      </div>
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                          isSelected
+                            ? 'bg-[var(--primary)] text-white'
+                            : 'border border-[var(--border)] text-[var(--muted)]'
+                        }`}
+                      >
+                        {isSelected ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           <p className="text-xs text-[var(--muted)]">
-            You can add, remove, or pin custom viewing spots on the map immediately after creating
-            your plan.
+            You can also add coffee/food breaks, skip individual spots, or pin custom locations on
+            the map anytime after creating your plan.
           </p>
         </section>
 
