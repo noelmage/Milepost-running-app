@@ -263,3 +263,95 @@ test("A split-started race preserves its start time in client updates", async ()
   await assertFails(bob.update({ raceStatus: "LIVE", waveStartEpochMillis: originalStart + 3000, updatedAt: now }));
   await assertSucceeds(bob.update({ raceStatus: "LIVE", updatedAt: now }));
 });
+
+test("Crew members can sync personal skippedSpotIds and add validated BREAK stops", async () => {
+  const now = new Date(Date.now() - 5000);
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const planPath = "cheerPlans/plan_breaks";
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(planPath).set(
+      validPlanPayload(ALICE_UID, "BRK42A", {
+        memberUids: [ALICE_UID, BOB_UID],
+      })
+    );
+  });
+
+  // Valid BREAK stop with category, planned stay, and explicit meetup time succeeds
+  const meetupEpoch = Date.now() - 1_800_000;
+  await assertSucceeds(
+    bobDb.doc(`${planPath}/spots/break_1`).set(
+      validSpotPayload({
+        name: "Blue Bottle Coffee",
+        distanceKm: 15.2,
+        spotType: "BREAK",
+        breakCategory: "COFFEE",
+        plannedStayMinutes: 35,
+        plannedStartEpochMillis: meetupEpoch,
+      })
+    )
+  );
+  await assertSucceeds(
+    bobDb.doc(`${planPath}/spots/break_1`).update({
+      plannedStartEpochMillis: meetupEpoch + 600_000,
+      updatedAt: now,
+    })
+  );
+
+  // Invalid spotType, breakCategory, out-of-range stay minutes, or negative start time fail
+  await assertFails(
+    bobDb.doc(`${planPath}/spots/break_bad_type`).set(
+      validSpotPayload({ spotType: "PARTY" })
+    )
+  );
+  await assertFails(
+    bobDb.doc(`${planPath}/spots/break_bad_cat`).set(
+      validSpotPayload({ spotType: "BREAK", breakCategory: "ARCADE" })
+    )
+  );
+  await assertFails(
+    bobDb.doc(`${planPath}/spots/break_bad_stay`).set(
+      validSpotPayload({ spotType: "BREAK", breakCategory: "FOOD", plannedStayMinutes: 300 })
+    )
+  );
+  await assertFails(
+    bobDb.doc(`${planPath}/spots/break_bad_time`).set(
+      validSpotPayload({ spotType: "BREAK", breakCategory: "COFFEE", plannedStartEpochMillis: -1 })
+    )
+  );
+  await assertFails(
+    bobDb.doc(`${planPath}/spots/break_1`).update({
+      plannedStartEpochMillis: "08:00",
+      updatedAt: now,
+    })
+  );
+
+  // Crew member can create and update their own skippedSpotIds, not another member's
+  const bobCrew = bobDb.doc(`${planPath}/crew/${BOB_UID}`);
+  await assertSucceeds(
+    bobCrew.set({
+      displayName: "Bob",
+      role: "SUPPORTER",
+      assignedSpotId: "",
+      status: "PLANNING",
+      statusNote: "",
+      skippedSpotIds: ["spot_1"],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobCrew.update({ skippedSpotIds: ["spot_1", "break_1"], updatedAt: now })
+  );
+  await assertFails(
+    aliceDb.doc(`${planPath}/crew/${BOB_UID}`).update({ skippedSpotIds: [], updatedAt: now })
+  );
+  await assertFails(
+    bobCrew.update({
+      skippedSpotIds: Array.from({ length: 51 }, (_, i) => `spot_${i}`),
+      updatedAt: now,
+    })
+  );
+});
+

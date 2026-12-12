@@ -46,10 +46,14 @@ object PresetMarathonCourses {
             )
         ),
         candidateSpots = listOf(
+            CandidateSpot("Ashland Clocktower", 5.8, 42.2485, -71.4840, "Relaxed early-mile town stretch with plenty of open curb space.", "Framingham/Worcester Commuter Rail to Ashland (12 min walk).", 1.0),
             CandidateSpot("Framingham Depot", 10.6, 42.2793, -71.4162, "South side by the historic station steps — clear sightline off the turn.", "Framingham/Worcester Commuter Rail stop right on course.", 1.1),
             CandidateSpot("Natick Town Common", 16.1, 42.2834, -71.3495, "Shady lawn along Central St; wide sidewalks with easy coffee access.", "2-minute walk south from Natick Center Commuter Rail.", 1.05),
             CandidateSpot("Wellesley Scream Tunnel", 20.4, 42.2968, -71.3059, "High-energy student wall on right; quieter viewing across Central St.", "Walk 10 min west from Wellesley Square Commuter Rail.", 1.35),
+            CandidateSpot("Wellesley Hills Overpass", 23.2, 42.3100, -71.2760, "Much quieter than Wellesley Square with clear downhill sightlines.", "Wellesley Hills Commuter Rail (3 min walk north).", 1.05),
+            CandidateSpot("Newton Lower Falls", 25.4, 42.3238, -71.2580, "Uncrowded river crossing just before the steep Route 128 climb.", "Green Line D Branch to Riverside (12 min walk).", 1.0),
             CandidateSpot("Woodland Firehouse Turn", 26.8, 42.3372, -71.2360, "Iconic right turn onto Commonwealth Ave — runners slow down here.", "Green Line D Branch to Woodland Station (4 min walk).", 1.25),
+            CandidateSpot("Newton Centre / Carriage Rd", 30.2, 42.3396, -71.2090, "Wide tree-lined median at the start of the Newton Hills; easy viewing.", "Green Line D Branch to Newton Centre (10 min walk north).", 1.15),
             CandidateSpot("Heartbreak Hill Crest", 33.0, 42.3418, -71.1845, "Runners need their biggest boost at the top of the Newton hills.", "Green Line B to Boston College + 12 min walk west.", 1.3),
             CandidateSpot("Cleveland Circle", 35.8, 42.3360, -71.1492, "Wide intersection where B, C, and D trains converge for rapid hops.", "Green Line C (Cleveland Circle) or D (Reservoir).", 1.25),
             CandidateSpot("Coolidge Corner", 38.6, 42.3408, -71.1240, "Beacon St downhill stretch — fast visibility on the north curb.", "Green Line C Branch directly to Coolidge Corner.", 1.2),
@@ -88,11 +92,15 @@ object PresetMarathonCourses {
         ),
         candidateSpots = listOf(
             CandidateSpot("Bay Ridge 4th Ave", 6.4, 40.6315, -74.0225, "Broad Brooklyn avenue; stand east side near 77th St for morning sun.", "R train to 77th St or 86th St.", 1.1),
+            CandidateSpot("Sunset Park / 45th St", 9.2, 40.6485, -74.0110, "Open sidewalks and neighborhood energy without Park Slope crowds.", "R train to 45th St (right on course).", 1.05),
             CandidateSpot("Park Slope & 9th St", 11.8, 40.6710, -73.9885, "Festive neighborhood cheer zone with wide curb space.", "F/G/R trains to 4th Ave–9th St.", 1.25),
             CandidateSpot("Fort Greene Lafayette", 14.2, 40.6878, -73.9725, "Tree-lined brownstones; quick subway sprint back to Manhattan.", "C train to Lafayette Ave or G to Fulton St.", 1.3),
             CandidateSpot("Williamsburg Bedford Ave", 18.0, 40.7145, -73.9585, "High-energy Brooklyn stretch; runners pass single-file near corners.", "L train to Bedford Ave or G to Metropolitan Ave.", 1.25),
+            CandidateSpot("Long Island City / Vernon", 21.8, 40.7445, -73.9530, "Halfway boost in Queens just past Pulaski Bridge — fast E/M/7 escape.", "7 train to Vernon Blvd–Jackson Ave.", 1.15),
             CandidateSpot("1st Ave & 72nd St", 27.2, 40.7678, -73.9570, "Roaring Manhattan welcome after the quiet Queensboro Bridge climb.", "Q train directly to 72nd St (2nd Ave exit).", 1.4),
             CandidateSpot("1st Ave & 96th St", 29.4, 40.7835, -73.9460, "Less congested than the 60s; easy cross-park walk to 5th Ave later!", "Q train to 96th St; 12-min walk west to 5th Ave!", 1.35),
+            CandidateSpot("South Bronx / Alexander Ave", 32.8, 40.8085, -73.9275, "Mile 20 wall-breaker! Huge music zone with far fewer barricade queues.", "6 train to 3rd Ave–138th St.", 1.2),
+            CandidateSpot("Harlem / Marcus Garvey Park", 35.8, 40.8010, -73.9445, "Wide Fifth Ave blocks with joyous neighborhood cheering and open curb.", "2/3 train to 125th St or 6 to 116th St.", 1.15),
             CandidateSpot("5th Ave & 90th St", 37.8, 40.7838, -73.9580, "Museum Mile uphill — walk straight across from 1st Ave to catch twice!", "4/5/6 train to 86th St or walk west from 1st Ave.", 1.4),
             CandidateSpot("Columbus Circle / CPS", 41.2, 40.7675, -73.9790, "Electric final turn into Central Park; stake a spot 25 min ahead.", "A/B/C/D/1 to 59th St–Columbus Circle.", 1.2)
         )
@@ -126,12 +134,16 @@ object PresetMarathonCourses {
         ),
         candidateSpots = listOf(
             CandidateSpot("River North / State St", 4.8, 41.8925, -87.6275, "Dramatic skyline canyon; stay on the east sidewalk for quick L access.", "Red Line to Grand Station.", 1.15),
+            CandidateSpot("Gold Coast / LaSalle Dr", 7.6, 41.9065, -87.6328, "Broad residential boulevard — calmer than River North with great sightlines.", "Red Line to Clark/Division (3 min walk).", 1.05),
             CandidateSpot("Lincoln Park / Stockton", 10.2, 41.9225, -87.6350, "Lush park stretch; easy 10-min walk east-west to catch runners returning!", "Brown/Purple Line to Armitage or Sedgwick.", 1.35),
             CandidateSpot("Boystown / Broadway", 13.5, 41.9465, -87.6480, "Famous northern turnaround cheer zone; vibrant crowds and music.", "Red Line directly to Addison Station.", 1.3),
+            CandidateSpot("Lakeview / Diversey", 15.8, 41.9330, -87.6445, "Lively café corridor heading south; quick Brown Line hop back downtown.", "Brown/Purple Line to Diversey (5 min walk east).", 1.1),
             CandidateSpot("Old Town / Wells St", 18.2, 41.9095, -87.6350, "Intimate brick-lined street — runners pass close to the curb.", "Brown Line to Sedgwick (2 min walk).", 1.25),
             CandidateSpot("West Loop / Adams St", 23.0, 41.8795, -87.6515, "Halfway boost with plenty of room and neighborhood coffee shops.", "Green/Pink Line to Morgan Station.", 1.2),
+            CandidateSpot("Little Italy / Taylor St", 27.6, 41.8690, -87.6575, "Neighborhood bakeries and relaxed curb space right after the west loop.", "Blue Line to Racine or UIC-Halsted (8 min walk).", 1.15),
             CandidateSpot("Pilsen / 18th & Halsted", 30.8, 41.8578, -87.6470, "Unforgettable mariachi & mural cheer zone right before mile 20.", "Pink Line to 18th Station or Bus #8.", 1.35),
             CandidateSpot("Chinatown Gate", 34.4, 41.8528, -87.6320, "Iconic lantern arch; great late-race energy right off the Red Line.", "Red Line to Cermak-Chinatown (1 min walk).", 1.4),
+            CandidateSpot("Bronzeville / 35th St", 37.6, 41.8325, -87.6245, "Wide historic boulevard — runners desperately need Mile 23 cheers here!", "Green Line to 35th-Bronzeville-IIT.", 1.2),
             CandidateSpot("Michigan Ave & Roosevelt", 41.5, 41.8675, -87.6242, "Last hill sprint into Grant Park — loudest finish corridor in Chicago.", "Red/Green/Orange Lines to Roosevelt Station.", 1.3)
         )
     )
@@ -163,12 +175,16 @@ object PresetMarathonCourses {
         ),
         candidateSpots = listOf(
             CandidateSpot("Ernst-Reuter-Platz", 5.2, 52.5130, 13.3218, "Wide roundabout with unobstructed sightlines across the median.", "U2 directly to Ernst-Reuter-Platz.", 1.15),
+            CandidateSpot("Rosenthaler Platz", 8.6, 52.5290, 13.4015, "Trendy Mitte corner with plenty of bakeries and quick U8 access.", "U8 directly to Rosenthaler Platz.", 1.1),
             CandidateSpot("Strausberger Platz", 11.0, 52.5180, 13.4280, "Grand boulevard curve heading south into Kreuzberg.", "U5 to Strausberger Platz.", 1.2),
             CandidateSpot("Kottbusser Tor", 15.8, 52.4990, 13.4182, "Loudest samba drums and street cheers in Berlin.", "U1/U3/U8 directly to Kottbusser Tor.", 1.35),
+            CandidateSpot("Yorckstraße Bridges", 18.9, 52.4915, 13.3720, "Quieter rail-arch corridor with fast S-Bahn and U7 connections.", "S1/S2/S25 or U7 to Yorckstraße.", 1.1),
             CandidateSpot("Innsbrucker Platz", 22.4, 52.4785, 13.3440, "Halfway mark energy with easy Ringbahn transfer west.", "S-Bahn Ring S41/S42 or U4 to Innsbrucker Platz.", 1.25),
             CandidateSpot("Wilder Eber", 28.0, 52.4735, 13.3135, "Tree-lined neighborhood turnaround — huge morale lift at 28K.", "U3 to Breitenbachplatz (6 min walk).", 1.2),
+            CandidateSpot("Hohenzollerndamm", 31.2, 52.4905, 13.3145, "Spacious residential stretch right as runners hit the 30K mark.", "U3 to Fehrbelliner Platz (4 min walk).", 1.15),
             CandidateSpot("Wittenbergplatz / Ku'damm", 34.5, 52.5020, 13.3430, "Wide KaDeWe plaza — super easy U-Bahn hop straight to the finish.", "U1/U2/U3 directly to Wittenbergplatz.", 1.4),
             CandidateSpot("Potsdamer Platz", 38.6, 52.5095, 13.3760, "Electric 38K roar before the final historic Mitte loop.", "S1/S2/S25 or U2 to Potsdamer Platz.", 1.35),
+            CandidateSpot("Gendarmenmarkt", 40.3, 52.5138, 13.3925, "Stunning twin-cathedral square for a dramatic penultimate cheer.", "U2/U6 to Stadtmitte.", 1.2),
             CandidateSpot("Unter den Linden", 41.6, 52.5168, 13.3845, "Final 600m avenue framing the Brandenburg Gate ahead.", "S-Bahn/U5 to Brandenburger Tor.", 1.25)
         )
     )
@@ -198,12 +214,16 @@ object PresetMarathonCourses {
             )
         ),
         candidateSpots = listOf(
+            CandidateSpot("Woolwich Arsenal", 5.6, 51.4895, 0.0680, "Open town square early in the race with easy Elizabeth Line exit.", "Elizabeth Line or DLR to Woolwich.", 1.05),
             CandidateSpot("Cutty Sark Greenwich", 10.5, 51.4828, -0.0095, "Iconic clipper ship backdrop; very busy so stand 200m east on Creek Rd.", "DLR to Cutty Sark (note: expect station exit queues).", 1.25),
+            CandidateSpot("Surrey Quays / Canada Water", 14.5, 51.4978, -0.0495, "Quieter residential loop with fast Jubilee Line jump to central London.", "Jubilee Line or Overground to Canada Water.", 1.15),
             CandidateSpot("Rotherhithe / Jamaica Rd", 17.4, 51.4985, -0.0580, "Friendly local pubs and open curb space just before Tower Bridge.", "Jubilee Line to Bermondsey (3 min walk).", 1.25),
             CandidateSpot("Tower Bridge North", 20.1, 51.5082, -0.0740, "World-famous bridge crossing; stand near Tower Hill for fast tube escape.", "Circle/District Line to Tower Hill.", 1.35),
             CandidateSpot("The Highway (Double Cheer!)", 22.0, 51.5106, -0.0575, "See your runner heading OUT at Mile 13.7 AND returning at Mile 21.5!", "DLR or Overground to Shadwell (4 min walk).", 1.5),
+            CandidateSpot("Mudchute / Isle of Dogs", 26.8, 51.4910, -0.0145, "Calmer local stretch where runners appreciate a personal cheer at Mile 16–17.", "DLR to Mudchute or Island Gardens.", 1.15),
             CandidateSpot("Canary Wharf Plaza", 29.5, 51.5048, -0.0195, "Skyscraper canyon with cafés and swift Jubilee Line transfer to Westminster.", "Jubilee Line or Elizabeth Line to Canary Wharf.", 1.35),
             CandidateSpot("Limehouse Basin", 33.8, 51.5118, -0.0385, "Energetic boost as runners leave Isle of Dogs toward central London.", "DLR to Limehouse.", 1.2),
+            CandidateSpot("Blackfriars Underpass", 37.8, 51.5118, -0.1040, "Less congested than Embankment with great sightlines along the river.", "District/Circle Line or Thameslink to Blackfriars.", 1.2),
             CandidateSpot("Victoria Embankment", 39.6, 51.5105, -0.1165, "Wide riverside straightaway — catch the final 2-mile push.", "District/Circle Line to Temple or Embankment.", 1.35),
             CandidateSpot("Parliament Square", 41.2, 51.5008, -0.1260, "Big Ben backdrop turning onto Birdcage Walk toward The Mall.", "Jubilee/District/Circle to Westminster.", 1.2)
         )
@@ -238,10 +258,15 @@ object PresetMarathonCourses {
         candidateSpots = listOf(
             CandidateSpot("Downtown Courthouse Square", 4.5, 34.7305, -86.5861, "Historic brick square — great morning coffee shops and easy walk from VBC.", "3-minute walk east from Von Braun Center parking decks.", 1.15),
             CandidateSpot("Twickenham & Five Points", 9.6, 34.7345, -86.5700, "Tree-lined historic district with relaxed neighborhood curb viewing.", "Short drive or bike east via Pratt Ave before roads tighten.", 1.15),
+            CandidateSpot("Monte Sano Foothills", 13.8, 34.7485, -86.5645, "Quiet scenic foothill stretch — far less crowded with easy neighborhood parking.", "Park near Bankhead Pkwy side streets.", 1.05),
+            CandidateSpot("Oakwood & Meridian St", 17.6, 34.7420, -86.5800, "Wide straightaway heading back downtown; great spot to avoid VBC congestion.", "Easy access from I-565 Exit 19C / Meridian St.", 1.1),
             CandidateSpot("Downtown / VBC Halfway", 21.1, 34.7285, -86.5895, "Huge double-viewing hub! Cheer at Mile 13.1 right beside VBC & Big Spring Park.", "Park once at VBC South Hall / Clinton Ave Garage for start, halfway & finish.", 1.45),
             CandidateSpot("Campus 805 & Stovehouse", 24.4, 34.7232, -86.6105, "Lively patio district on wide Clinton/Governors corridor with easy parking.", "Drive west on Governors Dr or park in Stovehouse lot off Governors.", 1.3),
+            CandidateSpot("Holmes Ave & UAH", 26.8, 34.7215, -86.6345, "Spacious university stretch before the rocket center — easy parking off Sparkman.", "Park in campus peripheral lots along Holmes Ave.", 1.1),
             CandidateSpot("U.S. Space & Rocket Center", 28.8, 34.7114, -86.6540, "Signature Saturn V rocket backdrop — unbeatable race-day photo spot!", "Access via I-565 Exit 15 (Sparkman / Space & Rocket Center parking).", 1.45),
             CandidateSpot("Huntsville Botanical Garden", 31.8, 34.7061, -86.6335, "Crucial Mile 19–20 boost through the rolling garden hills when runners dig deep.", "5-min drive east from Space & Rocket Center off Bob Wallace Ave.", 1.35),
+            CandidateSpot("Merrimack Park & Bob Wallace", 35.2, 34.7095, -86.6180, "Open soccer-field roadside — calm late-race cheer spot with easy parking.", "Park at Merrimack Park lot off Triana Blvd.", 1.15),
+            CandidateSpot("Lowe Mill / Triana Blvd", 38.0, 34.7185, -86.6045, "Artsy neighborhood Mile 23.5 boost just 5 minutes from the finish.", "Park in Lowe Mill lot on Seminole Dr.", 1.2),
             CandidateSpot("Big Spring Park", 41.0, 34.7294, -86.5882, "Scenic final 3/4 mile around the lagoon before heading inside the arena.", "2-minute walk north from Von Braun Center South Hall.", 1.35),
             CandidateSpot("VBC South Hall Indoor Finish", 42.1, 34.7262, -86.5912, "Warm indoor finish hall with jumbotrons, announcers, and electric crowd energy!", "Enter Von Braun Center South Hall spectator entrance off Monroe St.", 1.4)
         )

@@ -118,6 +118,23 @@ object SpottingAlertsManager {
         var earliestTrigger: Long? = null
 
         schedule.forEachIndexed { idx, item ->
+            if (item.isSkippedByMe) return@forEachIndexed
+            if (item.isBreakStop) {
+                val leaveBreakEpoch = item.recommendedLeavePrevEpochMillis
+                if (leaveBreakEpoch != null && item.nextAttendedCheerSpotName != null) {
+                    val leaveTrigger = leaveBreakEpoch - LEAVE_LEAD_MILLIS
+                    if (leaveTrigger > nowMillis + 15_000L) {
+                        val code = makeRequestCode(plan.id, item.spot.id, typeOffset = 1)
+                        val title = "Wrap up at ${item.spot.name} in 10 min"
+                        val detail = "Leave by ${RaceFormatters.formatClockTime(leaveBreakEpoch)} to reach ${item.nextAttendedCheerSpotName} before $runnerLabel arrives."
+                        scheduleAlarm(context, alarmManager, code, leaveTrigger, title, detail)
+                        scheduledCodes.add(code.toString())
+                        earliestTrigger = minOfNullable(earliestTrigger, leaveTrigger)
+                    }
+                }
+                return@forEachIndexed
+            }
+
             if (item.passedByRunner) return@forEachIndexed
             val distLabel = RaceFormatters.formatDistance(item.spot.distanceKm, plan.useMiles)
             val etaClock = RaceFormatters.formatClockTime(item.runnerEtaEpochMillis)

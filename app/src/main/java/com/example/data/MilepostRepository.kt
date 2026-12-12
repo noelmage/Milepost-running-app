@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.domain.BreakCategory
 import com.example.domain.CheerPlan
 import com.example.domain.CourseSource
 import com.example.domain.CrewMember
@@ -10,6 +11,7 @@ import com.example.domain.CrewStatus
 import com.example.domain.RaceStatus
 import com.example.domain.RoutePoint
 import com.example.domain.SplitCheckIn
+import com.example.domain.SpotType
 import com.example.domain.TrafficLevel
 import com.example.domain.TravelMode
 import com.example.domain.ViewingSpot
@@ -359,6 +361,62 @@ class MilepostRepository(
         }
     }
 
+    suspend fun addBreakStop(
+        planId: String,
+        name: String,
+        category: BreakCategory,
+        anchorDistanceKm: Double,
+        latitude: Double,
+        longitude: Double,
+        plannedStayMinutes: Int,
+        plannedStartEpochMillis: Long,
+        note: String,
+        orderIndex: Int
+    ): Result<String> {
+        val breakSpot = ViewingSpot(
+            orderIndex = orderIndex.coerceIn(0, 50),
+            name = name.trim().take(80).ifBlank { category.label },
+            distanceKm = anchorDistanceKm.coerceIn(0.0, 100.0),
+            latitude = latitude.coerceIn(-90.0, 90.0),
+            longitude = longitude.coerceIn(-180.0, 180.0),
+            crowdNote = note.trim().take(200),
+            transitTip = "Tap Navigate in Maps for directions to this ${category.label.lowercase()} stop.",
+            locked = true,
+            transitMinutes = 0,
+            congestionMinutes = 0,
+            spotType = SpotType.BREAK.name,
+            breakCategory = category.name,
+            plannedStayMinutes = plannedStayMinutes.coerceIn(5, 240),
+            plannedStartEpochMillis = plannedStartEpochMillis.coerceAtLeast(0L)
+        )
+        return addSpot(planId, breakSpot)
+    }
+
+    suspend fun updateBreakStartTime(
+        planId: String,
+        spotId: String,
+        plannedStartEpochMillis: Long
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            require(spotId.isNotBlank()) { "Spot ID cannot be blank" }
+            db.collection("cheerPlans").document(planId)
+                .collection("spots").document(spotId)
+                .update(
+                    mapOf(
+                        "plannedStartEpochMillis" to plannedStartEpochMillis.coerceAtLeast(0L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, FirestoreArea.SPOTS)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteSpot(planId: String, spotId: String): Result<Unit> {
         return try {
             requireUserId()
@@ -416,15 +474,19 @@ class MilepostRepository(
             val crewRef = db.collection("cheerPlans").document(planId).collection("crew").document(authedUid)
             val snap = crewRef.get().await()
             if (snap.exists()) {
-                crewRef.update(
-                    mapOf(
-                        "displayName" to currentDisplayName(),
-                        "assignedSpotId" to assignedSpotId.take(128),
-                        "status" to status.name,
-                        "statusNote" to statusNote.trim().take(140),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val existingMember = snap.toObject(CrewMember::class.java)
+                val cleanSpotId = assignedSpotId.take(128)
+                val updates = mutableMapOf<String, Any>(
+                    "displayName" to currentDisplayName(),
+                    "assignedSpotId" to cleanSpotId,
+                    "status" to status.name,
+                    "statusNote" to statusNote.trim().take(140),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanSpotId.isNotBlank() && existingMember?.isSkipping(cleanSpotId) == true) {
+                    updates["skippedSpotIds"] = existingMember.skippedSpotIds.filterNot { it == cleanSpotId }
+                }
+                crewRef.update(updates).await()
             } else {
                 crewRef.set(
                     mapOf(
@@ -433,12 +495,70 @@ class MilepostRepository(
                         "assignedSpotId" to assignedSpotId.take(128),
                         "status" to status.name,
                         "statusNote" to statusNote.trim().take(140),
+                        "skippedSpotIds" to emptyList<String>(),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, FirestoreArea.CREW)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSkipSpot(
+        planId: String,
+        spotId: String,
+        skip: Boolean,
+        isOrganizer: Boolean
+    ): Result<Boolean> {
+        return try {
+            val uid = requireUserId()
+            val cleanSpotId = spotId.trim().take(128)
+            require(cleanSpotId.isNotEmpty()) { "Spot ID cannot be blank" }
+            val crewRef = db.collection("cheerPlans").document(planId).collection("crew").document(uid)
+            val resultSkip = db.runTransaction { transaction ->
+                val snap = transaction.get(crewRef)
+                if (snap.exists()) {
+                    val member = snap.toObject(CrewMember::class.java)
+                    val currentSkips = member?.skippedSpotIds.orEmpty().filter { it.isNotBlank() }
+                    val nextSkips = if (skip) {
+                        (currentSkips + cleanSpotId).distinct().take(50)
+                    } else {
+                        currentSkips.filterNot { it == cleanSpotId }
+                    }
+                    val updates = mutableMapOf<String, Any>(
+                        "skippedSpotIds" to nextSkips,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (skip && member?.assignedSpotId == cleanSpotId && member.status == CrewStatus.AT_SPOT.name) {
+                        updates["assignedSpotId"] = ""
+                        updates["status"] = CrewStatus.PLANNING.name
+                        updates["statusNote"] = ""
+                    }
+                    transaction.update(crewRef, updates)
+                } else {
+                    transaction.set(
+                        crewRef,
+                        mapOf(
+                            "displayName" to currentDisplayName(),
+                            "role" to if (isOrganizer) CrewRole.ORGANIZER.name else CrewRole.SUPPORTER.name,
+                            "assignedSpotId" to "",
+                            "status" to CrewStatus.PLANNING.name,
+                            "statusNote" to "",
+                            "skippedSpotIds" to if (skip) listOf(cleanSpotId) else emptyList(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                skip
+            }.await()
+            Result.success(resultSkip)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -535,6 +655,10 @@ class MilepostRepository(
 
     private fun spotToCreateMap(spot: ViewingSpot): Map<String, Any> = spotFields(spot) + mapOf(
         "orderIndex" to spot.orderIndex.coerceIn(0, 50),
+        "spotType" to spot.parsedSpotType().name,
+        "breakCategory" to (spot.parsedBreakCategory()?.name ?: ""),
+        "plannedStayMinutes" to spot.plannedStayMinutes.coerceIn(0, 240),
+        "plannedStartEpochMillis" to spot.plannedStartEpochMillis.coerceAtLeast(0L),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     )

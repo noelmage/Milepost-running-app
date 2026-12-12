@@ -7,6 +7,7 @@ import com.example.data.PendingSplit
 import com.example.data.PendingSplitQueue
 import com.example.data.SplitSyncState
 import com.example.data.unwrapFirestoreError
+import com.example.domain.BreakCategory
 import com.example.domain.CandidateSpot
 import com.example.domain.CheerPlan
 import com.example.domain.ComputedSpotSchedule
@@ -20,6 +21,9 @@ import com.example.domain.PresetMarathonCourses
 import com.example.domain.RaceStatus
 import com.example.domain.RoutePoint
 import com.example.domain.SplitCheckIn
+import com.example.domain.SpotType
+import com.example.domain.SuggestedSpotOption
+import com.example.domain.SuggestedSpotRanker
 import com.example.domain.TrafficLevel
 import com.example.domain.TravelMode
 import com.example.domain.UiState
@@ -53,7 +57,8 @@ data class RaceDayBundle(
     val crew: List<CrewMember>,
     val telemetry: LiveRaceTelemetry,
     val currentUserId: String,
-    val myCrewEntry: CrewMember?
+    val myCrewEntry: CrewMember?,
+    val suggestedSpots: List<SuggestedSpotOption> = emptyList()
 ) {
     val isOrganizer: Boolean get() = plan.ownerId == currentUserId
     val isFinished: Boolean get() = plan.parsedRaceStatus() == RaceStatus.FINISHED
@@ -121,11 +126,15 @@ class RaceDayViewModel internal constructor(
                 RaceStatus.PLANNED -> if (firstLocal == null) 0 else ((nowMillis - start) / 1000L).toInt().coerceAtLeast(0)
             }
             val effectiveElapsed = previewSec ?: liveElapsed
+            val myCrewEntry = crew.firstOrNull { it.id == currentUserId }
+            val mySkippedIds = myCrewEntry?.skippedSpotIds?.toSet().orEmpty()
             val schedule = PaceProjectionEngine.computeSchedule(
                 plan = projectionPlan,
                 spots = spots,
                 splits = splits,
-                effectiveElapsedSeconds = effectiveElapsed
+                effectiveElapsedSeconds = effectiveElapsed,
+                skippedSpotIds = mySkippedIds,
+                crew = crew
             )
             val telemetry = PaceProjectionEngine.computeTelemetry(
                 plan = projectionPlan,
@@ -134,6 +143,23 @@ class RaceDayViewModel internal constructor(
                 routePoints = routePoints,
                 effectiveElapsedSeconds = effectiveElapsed,
                 previewModeActive = previewSec != null
+            )
+            val courseCandidates = SuggestedSpotRanker.courseCandidatesForPlan(
+                presetCourseId = plan.presetCourseId,
+                routePoints = routePoints,
+                totalDistanceKm = plan.totalDistanceKm,
+                useMiles = plan.useMiles
+            )
+            val suggestedSpots = SuggestedSpotRanker.rankSuggestions(
+                candidates = courseCandidates,
+                existingSpots = spots,
+                skippedSpotIds = mySkippedIds,
+                waveStartEpochMillis = start,
+                projectedPaceSecPerKm = telemetry.projectedPaceSecPerKm,
+                travelMode = plan.parsedTravelMode(),
+                trafficLevel = plan.parsedTrafficLevel(),
+                arrivalBufferMinutes = plan.arrivalBufferMinutes,
+                latestSplit = splits.maxByOrNull { it.distanceKm }
             )
             UiState.Success(
                 RaceDayBundle(
@@ -148,7 +174,8 @@ class RaceDayViewModel internal constructor(
                     crew = crew,
                     telemetry = telemetry,
                     currentUserId = currentUserId,
-                    myCrewEntry = crew.firstOrNull { it.id == currentUserId }
+                    myCrewEntry = myCrewEntry,
+                    suggestedSpots = suggestedSpots
                 )
             )
         }
@@ -291,7 +318,7 @@ class RaceDayViewModel internal constructor(
             )
             val replaceRes = repository.replaceSpots(
                 planId = planId,
-                existingSpotIds = current.schedule.map { it.spot.id },
+                existingSpotIds = current.schedule.filterNot { it.isBreakStop }.map { it.spot.id },
                 newSpots = optimized
             )
             _isBusy.value = false
@@ -327,6 +354,158 @@ class RaceDayViewModel internal constructor(
                 onSuccess = { _snackbarMessage.value = "Added ${newSpot.name} to the cheer plan." },
                 onFailure = { _snackbarMessage.value = it.message ?: "Could not add viewing spot." }
             )
+        }
+    }
+
+    fun addSuggestedSpot(candidate: CandidateSpot) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value) return
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val newSpot = ViewingSpot(
+                    orderIndex = current.schedule.size,
+                    name = candidate.name,
+                    distanceKm = candidate.distanceKm.coerceIn(0.1, current.plan.totalDistanceKm),
+                    latitude = candidate.latitude,
+                    longitude = candidate.longitude,
+                    crowdNote = candidate.crowdNote,
+                    transitTip = candidate.transitTip,
+                    locked = true,
+                    transitMinutes = 0,
+                    congestionMinutes = 0,
+                    spotType = SpotType.CHEER.name
+                )
+                val res = repository.addSpot(planId, newSpot)
+                _snackbarMessage.value = res.fold(
+                    onSuccess = { "Added ${candidate.name} to your cheer plan." },
+                    onFailure = { it.message ?: "Could not add suggested spot." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun addBreakStop(
+        name: String,
+        category: BreakCategory,
+        afterSpotId: String?,
+        latitude: Double?,
+        longitude: Double?,
+        plannedStayMinutes: Int,
+        plannedStartEpochMillis: Long,
+        note: String
+    ) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value) return
+        val cheerSpots = current.schedule
+            .filterNot { it.isBreakStop }
+            .map { it.spot }
+            .sortedBy { it.distanceKm }
+
+        val afterIndex = if (afterSpotId.isNullOrBlank()) -1 else cheerSpots.indexOfFirst { it.id == afterSpotId }
+        val prevCheer = cheerSpots.getOrNull(afterIndex)
+        val nextCheer = cheerSpots.getOrNull(afterIndex + 1)
+
+        val anchorKm = when {
+            prevCheer == null && nextCheer != null ->
+                (nextCheer.distanceKm * 0.5).coerceIn(0.1, (nextCheer.distanceKm - 0.05).coerceAtLeast(0.1))
+            prevCheer != null && nextCheer != null -> {
+                val gap = (nextCheer.distanceKm - prevCheer.distanceKm).coerceAtLeast(0.05)
+                (prevCheer.distanceKm + (gap * 0.35).coerceIn(0.05, 0.5))
+                    .coerceAtMost((nextCheer.distanceKm - 0.05).coerceAtLeast(prevCheer.distanceKm))
+            }
+            prevCheer != null && nextCheer == null ->
+                (prevCheer.distanceKm + 0.15).coerceAtMost(99.9)
+            else -> (current.plan.totalDistanceKm * 0.5).coerceIn(0.5, 99.5)
+        }
+
+        val defaultPoint = when {
+            prevCheer != null && nextCheer != null -> RoutePoint(
+                lat = (prevCheer.latitude + nextCheer.latitude) / 2.0,
+                lng = (prevCheer.longitude + nextCheer.longitude) / 2.0,
+                km = anchorKm
+            )
+            prevCheer != null -> RoutePoint(prevCheer.latitude, prevCheer.longitude, anchorKm)
+            else -> ViewingSpotOptimizer.interpolatePointAtKm(current.routePoints, anchorKm)
+        }
+
+        val resolvedLat = latitude ?: defaultPoint.lat
+        val resolvedLng = longitude ?: defaultPoint.lng
+
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.addBreakStop(
+                    planId = planId,
+                    name = name,
+                    category = category,
+                    anchorDistanceKm = anchorKm,
+                    latitude = resolvedLat,
+                    longitude = resolvedLng,
+                    plannedStayMinutes = plannedStayMinutes,
+                    plannedStartEpochMillis = plannedStartEpochMillis,
+                    note = note,
+                    orderIndex = current.schedule.size
+                )
+                _snackbarMessage.value = res.fold(
+                    onSuccess = { "Added ${name.trim().ifBlank { category.label }} break to the itinerary." },
+                    onFailure = { it.message ?: "Could not add break stop." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun updateBreakStartTime(spotId: String, plannedStartEpochMillis: Long) {
+        if (_isBusy.value) return
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.updateBreakStartTime(
+                    planId = planId,
+                    spotId = spotId,
+                    plannedStartEpochMillis = plannedStartEpochMillis
+                )
+                _snackbarMessage.value = res.fold(
+                    onSuccess = { "Break meetup time updated for the crew." },
+                    onFailure = { it.message ?: "Could not update break time." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun toggleSkipSpot(spotId: String) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value) return
+        val currentlySkipped = current.myCrewEntry?.isSkipping(spotId) == true
+        val skip = !currentlySkipped
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.toggleSkipSpot(
+                    planId = planId,
+                    spotId = spotId,
+                    skip = skip,
+                    isOrganizer = current.isOrganizer
+                )
+                _snackbarMessage.value = res.fold(
+                    onSuccess = { skippedNow ->
+                        if (skippedNow) {
+                            "Spot skipped — your personal route updated."
+                        } else {
+                            "Rejoined stop — your route recalculated."
+                        }
+                    },
+                    onFailure = { it.message ?: "Could not update spot skip status." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 

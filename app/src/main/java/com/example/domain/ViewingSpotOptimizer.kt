@@ -256,7 +256,9 @@ object PaceProjectionEngine {
         plan: CheerPlan,
         spots: List<ViewingSpot>,
         splits: List<SplitCheckIn>,
-        effectiveElapsedSeconds: Int
+        effectiveElapsedSeconds: Int,
+        skippedSpotIds: Set<String> = emptySet(),
+        crew: List<CrewMember> = emptyList()
     ): List<ComputedSpotSchedule> {
         val sortedSpots = spots.sortedWith(compareBy<ViewingSpot> { it.distanceKm }.thenBy { it.orderIndex })
         val validSplits = splits.filter { it.distanceKm > 0.0 }.sortedWith(splitOrder)
@@ -265,22 +267,162 @@ object PaceProjectionEngine {
         val travelMode = plan.parsedTravelMode()
         val trafficLevel = plan.parsedTrafficLevel()
 
-        var prevRunnerElapsedSec: Int? = null
-        var prevSpot: ViewingSpot? = null
-
-        return sortedSpots.mapIndexed { idx, spot ->
-            val etaEpoch = if (latestSplit != null && spot.distanceKm > latestSplit.distanceKm) {
-                val remainingKm = spot.distanceKm - latestSplit.distanceKm
+        fun cheerEtaEpoch(distanceKm: Double): Long =
+            if (latestSplit != null && distanceKm > latestSplit.distanceKm) {
+                val remainingKm = distanceKm - latestSplit.distanceKm
                 latestSplit.projectionEpochMillis(plan) + (remainingKm * projectedPace).roundToInt() * 1000L
-            } else if (latestSplit != null && kotlin.math.abs(spot.distanceKm - latestSplit.distanceKm) < 0.15) {
+            } else if (latestSplit != null && kotlin.math.abs(distanceKm - latestSplit.distanceKm) < 0.15) {
                 latestSplit.projectionEpochMillis(plan)
             } else {
-                plan.waveStartEpochMillis + (spot.distanceKm * projectedPace).roundToInt() * 1000L
+                plan.waveStartEpochMillis + (distanceKm * projectedPace).roundToInt() * 1000L
             }
+
+        fun coverageFor(spotId: String): CrewSpotCoverage {
+            if (crew.isEmpty()) return CrewSpotCoverage()
+            val skipping = crew.filter { it.isSkipping(spotId) }
+            val attending = crew.filterNot { it.isSkipping(spotId) }
+            val checkedIn = attending.filter { it.isCheckedInAt(spotId) }
+            return CrewSpotCoverage(
+                attendingMembers = attending,
+                checkedInMembers = checkedIn,
+                skippingMembers = skipping
+            )
+        }
+
+        var prevAttendedSpot: ViewingSpot? = null
+        var prevAttendedDepartureEpoch: Long? = null
+        var prevAttendedCheerElapsedSec: Int? = null
+        var attendedIndex = 0
+
+        return sortedSpots.mapIndexed { idx, spot ->
+            val isBreak = spot.isBreakStop()
+            val isSkipped = spot.id.isNotBlank() && spot.id in skippedSpotIds
+            val coverage = coverageFor(spot.id)
+
+            if (isSkipped) {
+                val etaEpoch = if (isBreak && spot.plannedStartEpochMillis > 0L) {
+                    spot.plannedStartEpochMillis
+                } else {
+                    cheerEtaEpoch(spot.distanceKm)
+                }
+                val runnerElapsedSec = elapsedAt(plan, etaEpoch)
+                val passed = effectiveElapsedSeconds > runnerElapsedSec + 120
+                return@mapIndexed ComputedSpotSchedule(
+                    spot = spot,
+                    runnerEtaEpochMillis = etaEpoch,
+                    runnerElapsedSeconds = runnerElapsedSec,
+                    recommendedLeavePrevEpochMillis = null,
+                    estimatedTransferMinutes = 0,
+                    baseTransitMinutes = 0,
+                    congestionDelayMinutes = 0,
+                    marginMinutes = 0,
+                    feasibility = FeasibilityRating.COMFORTABLE,
+                    passedByRunner = passed,
+                    distanceFromPrevKm = null,
+                    isSkippedByMe = true,
+                    isBreakStop = isBreak,
+                    crewCoverage = coverage
+                )
+            }
+
+            if (isBreak) {
+                val priorSpot = prevAttendedSpot
+                val transferIn = if (priorSpot == null) {
+                    null
+                } else {
+                    ViewingSpotOptimizer.estimateTransfer(
+                        priorSpot.latitude, priorSpot.longitude,
+                        spot.latitude, spot.longitude,
+                        travelMode, trafficLevel
+                    )
+                }
+
+                val departPrevEpoch = prevAttendedDepartureEpoch ?: plan.waveStartEpochMillis
+                val autoArriveEpoch = departPrevEpoch + (transferIn?.totalMinutes ?: 0) * 60_000L
+                val arriveBreakEpoch = if (spot.plannedStartEpochMillis > 0L) {
+                    spot.plannedStartEpochMillis
+                } else {
+                    autoArriveEpoch
+                }
+
+                val nextAttendedCheer = sortedSpots
+                    .drop(idx + 1)
+                    .firstOrNull { !it.isBreakStop() && (it.id.isBlank() || it.id !in skippedSpotIds) }
+
+                val plannedStay = spot.plannedStayMinutes.coerceAtLeast(5)
+                val leaveBreakByEpoch: Long?
+                val availableMinutes: Int?
+                val exceedsWindow: Boolean
+                val rating: FeasibilityRating
+                val marginMins: Int
+
+                if (nextAttendedCheer != null) {
+                    val nextEta = cheerEtaEpoch(nextAttendedCheer.distanceKm)
+                    val transferOut = ViewingSpotOptimizer.estimateTransfer(
+                        spot.latitude, spot.longitude,
+                        nextAttendedCheer.latitude, nextAttendedCheer.longitude,
+                        travelMode, trafficLevel
+                    )
+                    val leaveEpoch = nextEta - (transferOut.totalMinutes + plan.arrivalBufferMinutes) * 60_000L
+                    val avail = ((leaveEpoch - arriveBreakEpoch) / 60_000L).toInt()
+                    leaveBreakByEpoch = leaveEpoch
+                    availableMinutes = avail
+                    exceedsWindow = avail < plannedStay
+                    marginMins = avail - plannedStay
+                    rating = when {
+                        avail >= plannedStay -> FeasibilityRating.COMFORTABLE
+                        avail >= 10 -> FeasibilityRating.TIGHT
+                        else -> FeasibilityRating.AT_RISK
+                    }
+                } else {
+                    leaveBreakByEpoch = null
+                    availableMinutes = null
+                    exceedsWindow = false
+                    marginMins = plan.arrivalBufferMinutes + 10
+                    rating = FeasibilityRating.COMFORTABLE
+                }
+
+                val breakElapsedSec = elapsedAt(plan, arriveBreakEpoch)
+                val breakEndEpoch = arriveBreakEpoch + plannedStay * 60_000L
+                val passed = effectiveElapsedSeconds > elapsedAt(plan, leaveBreakByEpoch ?: breakEndEpoch) + 120
+
+                prevAttendedSpot = spot
+                prevAttendedDepartureEpoch = if (leaveBreakByEpoch != null) {
+                    min(breakEndEpoch, leaveBreakByEpoch).coerceAtLeast(arriveBreakEpoch)
+                } else {
+                    breakEndEpoch
+                }
+                attendedIndex++
+
+                return@mapIndexed ComputedSpotSchedule(
+                    spot = spot,
+                    runnerEtaEpochMillis = arriveBreakEpoch,
+                    runnerElapsedSeconds = breakElapsedSec,
+                    recommendedLeavePrevEpochMillis = leaveBreakByEpoch,
+                    estimatedTransferMinutes = transferIn?.totalMinutes ?: 0,
+                    baseTransitMinutes = transferIn?.baseTransitMinutes ?: 0,
+                    congestionDelayMinutes = transferIn?.congestionDelayMinutes ?: 0,
+                    marginMinutes = marginMins,
+                    feasibility = rating,
+                    passedByRunner = passed,
+                    distanceFromPrevKm = transferIn?.groundDistanceKm,
+                    isSkippedByMe = false,
+                    isBreakStop = true,
+                    breakArriveEpochMillis = arriveBreakEpoch,
+                    breakAvailableMinutes = availableMinutes,
+                    breakExceedsWindow = exceedsWindow,
+                    previousAttendedSpotName = priorSpot?.name,
+                    nextAttendedCheerSpotName = nextAttendedCheer?.name,
+                    crewCoverage = coverage
+                )
+            }
+
+            // Attended CHEER spot
+            val etaEpoch = cheerEtaEpoch(spot.distanceKm)
             val runnerElapsedSec = elapsedAt(plan, etaEpoch)
 
-            val priorSpot = prevSpot
-            val transfer = if (idx == 0 || priorSpot == null) {
+            val priorSpot = prevAttendedSpot
+            val transfer = if (attendedIndex == 0 || priorSpot == null) {
                 null
             } else {
                 ViewingSpotOptimizer.estimateTransfer(
@@ -290,11 +432,14 @@ object PaceProjectionEngine {
                 )
             }
 
-            val priorElapsedSec = prevRunnerElapsedSec
-            val marginMinutes = if (transfer == null || priorElapsedSec == null) {
+            val marginMinutes = if (transfer == null) {
                 plan.arrivalBufferMinutes + 10
+            } else if (priorSpot != null && !priorSpot.isBreakStop() && prevAttendedCheerElapsedSec != null) {
+                val gapMinutes = ((runnerElapsedSec - prevAttendedCheerElapsedSec) / 60.0).roundToInt()
+                gapMinutes - transfer.totalMinutes
             } else {
-                val gapMinutes = ((runnerElapsedSec - priorElapsedSec) / 60.0).roundToInt()
+                val departPrev = prevAttendedDepartureEpoch ?: plan.waveStartEpochMillis
+                val gapMinutes = ((etaEpoch - departPrev) / 60_000.0).roundToInt()
                 gapMinutes - transfer.totalMinutes
             }
 
@@ -305,7 +450,7 @@ object PaceProjectionEngine {
             }
 
             val rating = when {
-                idx == 0 -> FeasibilityRating.COMFORTABLE
+                attendedIndex == 0 -> FeasibilityRating.COMFORTABLE
                 marginMinutes >= plan.arrivalBufferMinutes -> FeasibilityRating.COMFORTABLE
                 marginMinutes >= 4 -> FeasibilityRating.TIGHT
                 else -> FeasibilityRating.AT_RISK
@@ -313,8 +458,10 @@ object PaceProjectionEngine {
 
             val passed = effectiveElapsedSeconds > runnerElapsedSec + 120
 
-            prevRunnerElapsedSec = runnerElapsedSec
-            prevSpot = spot
+            prevAttendedCheerElapsedSec = runnerElapsedSec
+            prevAttendedDepartureEpoch = etaEpoch
+            prevAttendedSpot = spot
+            attendedIndex++
 
             ComputedSpotSchedule(
                 spot = spot,
@@ -327,7 +474,11 @@ object PaceProjectionEngine {
                 marginMinutes = marginMinutes,
                 feasibility = rating,
                 passedByRunner = passed,
-                distanceFromPrevKm = transfer?.groundDistanceKm
+                distanceFromPrevKm = transfer?.groundDistanceKm,
+                isSkippedByMe = false,
+                isBreakStop = false,
+                previousAttendedSpotName = priorSpot?.name,
+                crewCoverage = coverage
             )
         }
     }
@@ -365,7 +516,8 @@ object PaceProjectionEngine {
         }
 
         val position = ViewingSpotOptimizer.interpolatePointAtKm(routePoints, estimatedKm)
-        val nextSpot = schedule.firstOrNull { !it.passedByRunner }
+        val nextSpot = schedule.firstOrNull { !it.passedByRunner && !it.isSkippedByMe && !it.isBreakStop }
+            ?: schedule.firstOrNull { !it.passedByRunner && !it.isSkippedByMe }
         val minsUntilNext = nextSpot?.let {
             ((it.runnerElapsedSeconds - effectiveElapsedSeconds) / 60.0).roundToInt().coerceAtLeast(0)
         }

@@ -78,18 +78,34 @@ object RaceFormatters {
         sb.appendLine()
         sb.appendLine("Viewing Stations:")
         schedule.forEachIndexed { idx, item ->
-            sb.appendLine(
-                "${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}"
-            )
-            val leaveEpoch = item.recommendedLeavePrevEpochMillis
-            if (leaveEpoch != null) {
-                val verb = if (idx == 0) "Arrive by" else "Leave by"
-                val transferPart = if (idx > 0 && item.estimatedTransferMinutes > 0) {
-                    " (${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd · ${item.feasibility.label})"
-                } else {
-                    ""
+            val skipTag = if (item.isSkippedByMe) " [Skipped by me]" else ""
+            if (item.isBreakStop) {
+                val catLabel = item.spot.parsedBreakCategory()?.shortLabel ?: "Break"
+                val arriveText = item.breakArriveEpochMillis?.let {
+                    if (item.spot.hasExplicitBreakTime()) "Meet at ${formatClockTime(it)}"
+                    else "Arrive ~${formatClockTime(it)}"
+                } ?: "Break Stop"
+                sb.appendLine(
+                    "${idx + 1}. [$catLabel Break] ${item.spot.name} — $arriveText (Stay ${item.spot.plannedStayMinutes}m)$skipTag"
+                )
+                item.recommendedLeavePrevEpochMillis?.let { leaveEpoch ->
+                    val nextLabel = item.nextAttendedCheerSpotName?.let { " for $it" }.orEmpty()
+                    sb.appendLine("   Leave break by ${formatClockTime(leaveEpoch)}$nextLabel")
                 }
-                sb.appendLine("   $verb ${formatClockTime(leaveEpoch)}$transferPart")
+            } else {
+                sb.appendLine(
+                    "${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}$skipTag"
+                )
+                val leaveEpoch = item.recommendedLeavePrevEpochMillis
+                if (leaveEpoch != null && !item.isSkippedByMe) {
+                    val verb = if (item.estimatedTransferMinutes == 0) "Arrive by" else "Leave by"
+                    val transferPart = if (item.estimatedTransferMinutes > 0) {
+                        " (${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd · ${item.feasibility.label})"
+                    } else {
+                        ""
+                    }
+                    sb.appendLine("   $verb ${formatClockTime(leaveEpoch)}$transferPart")
+                }
             }
             if (item.spot.crowdNote.isNotBlank()) {
                 sb.appendLine("   Spot: ${item.spot.crowdNote}")

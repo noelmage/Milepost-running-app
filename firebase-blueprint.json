@@ -183,6 +183,24 @@
           "type": "integer",
           "description": "Estimated crowd and road-closure delay buffer in minutes."
         },
+        "spotType": {
+          "type": "string",
+          "enum": ["CHEER", "BREAK"],
+          "description": "Optional stop type distinguishing runner viewing stations (CHEER) from food/entertainment/regroup breaks (BREAK). Defaults to CHEER when absent."
+        },
+        "breakCategory": {
+          "type": "string",
+          "enum": ["", "COFFEE", "FOOD", "REGROUP", "REST"],
+          "description": "Optional break category for BREAK stops (coffee, food/lunch, regroup, or rest/shade)."
+        },
+        "plannedStayMinutes": {
+          "type": "integer",
+          "description": "Optional planned hangout duration in minutes (0-240) for BREAK stops."
+        },
+        "plannedStartEpochMillis": {
+          "type": "integer",
+          "description": "Optional explicit meetup/start timestamp in epoch milliseconds (>= 0) for BREAK stops; 0 or absent uses surrounding schedule timing."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -279,6 +297,10 @@
         "statusNote": {
           "type": "string",
           "description": "Short real-time note for friends (e.g. Holding signs by the park entrance)."
+        },
+        "skippedSpotIds": {
+          "type": "array",
+          "description": "Optional bounded list (<= 50) of spot document IDs this crew member is personally skipping without removing from the shared plan."
         },
         "createdAt": {
           "type": "string",

@@ -96,7 +96,9 @@ data class MapSpotPin(
     val latitude: Double,
     val longitude: Double,
     val feasibility: FeasibilityRating = FeasibilityRating.COMFORTABLE,
-    val passed: Boolean = false
+    val passed: Boolean = false,
+    val isSkipped: Boolean = false,
+    val isBreakStop: Boolean = false
 )
 
 private class MapHitTestCache {
@@ -459,15 +461,17 @@ fun EditorialCourseMap(
                             val startPt = project(routePoints.first().lat, routePoints.first().lng)
                             val finishPt = project(routePoints.last().lat, routePoints.last().lng)
 
-                            val transferArcs = buildList(max(0, pinPositions.size - 1)) {
-                                for (i in 1 until pinPositions.size) {
-                                    val prevPos = pinPositions[i - 1].second
-                                    val currPos = pinPositions[i].second
-                                    val currPin = pinPositions[i].first
-                                    val arcColor = when (currPin.feasibility) {
-                                        FeasibilityRating.COMFORTABLE -> transferColor
-                                        FeasibilityRating.TIGHT -> ochreColor
-                                        FeasibilityRating.AT_RISK -> crimsonColor
+                            val attendedPinPositions = pinPositions.filterNot { it.first.isSkipped }
+                            val transferArcs = buildList(max(0, attendedPinPositions.size - 1)) {
+                                for (i in 1 until attendedPinPositions.size) {
+                                    val prevPos = attendedPinPositions[i - 1].second
+                                    val currPos = attendedPinPositions[i].second
+                                    val currPin = attendedPinPositions[i].first
+                                    val arcColor = when {
+                                        currPin.isBreakStop -> ochreColor
+                                        currPin.feasibility == FeasibilityRating.COMFORTABLE -> transferColor
+                                        currPin.feasibility == FeasibilityRating.TIGHT -> ochreColor
+                                        else -> crimsonColor
                                     }
                                     val mid = Offset((prevPos.x + currPos.x) / 2f, (prevPos.y + currPos.y) / 2f)
                                     val dx = currPos.x - prevPos.x
@@ -520,29 +524,52 @@ fun EditorialCourseMap(
                                     )
                                 }
 
-                                // Numbered viewing spot medallions
+                                // Numbered viewing spot medallions (dimmed hollow for skipped, warm ochre for breaks)
                                 val textHalfOffset = (pinNumberPaint.descent() + pinNumberPaint.ascent()) / 2f
                                 for ((pin, pos) in pinPositions) {
                                     val isSelected = pin.id == currentSelectedId
-                                    val pinFill = when {
-                                        isSelected -> routeColor
-                                        pin.passed -> inkColor.copy(alpha = 0.45f)
-                                        pin.feasibility == FeasibilityRating.AT_RISK -> crimsonColor
-                                        pin.feasibility == FeasibilityRating.TIGHT -> ochreColor
-                                        else -> pineColor
-                                    }
                                     val outerRadius = if (isSelected) 24f else 19f
                                     if (isSelected) {
-                                        drawCircle(color = routeColor.copy(alpha = 0.22f), radius = 34f, center = pos)
+                                        drawCircle(
+                                            color = (if (pin.isBreakStop) ochreColor else routeColor).copy(alpha = 0.22f),
+                                            radius = 34f,
+                                            center = pos
+                                        )
                                     }
-                                    drawCircle(color = cardBg, radius = outerRadius + 3.5f, center = pos)
-                                    drawCircle(color = pinFill, radius = outerRadius, center = pos)
-                                    drawContext.canvas.nativeCanvas.drawText(
-                                        pin.number.toString(),
-                                        pos.x,
-                                        pos.y - textHalfOffset,
-                                        pinNumberPaint
-                                    )
+                                    if (pin.isSkipped) {
+                                        drawCircle(color = cardBg.copy(alpha = 0.82f), radius = outerRadius, center = pos)
+                                        drawCircle(
+                                            color = inkColor.copy(alpha = 0.35f),
+                                            radius = outerRadius,
+                                            center = pos,
+                                            style = Stroke(width = 3f)
+                                        )
+                                        pinNumberPaint.color = inkColor.copy(alpha = 0.45f).toArgb()
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            if (pin.isBreakStop) "B" else pin.number.toString(),
+                                            pos.x,
+                                            pos.y - textHalfOffset,
+                                            pinNumberPaint
+                                        )
+                                        pinNumberPaint.color = cardBg.toArgb()
+                                    } else {
+                                        val pinFill = when {
+                                            pin.isBreakStop -> ochreColor
+                                            isSelected -> routeColor
+                                            pin.passed -> inkColor.copy(alpha = 0.45f)
+                                            pin.feasibility == FeasibilityRating.AT_RISK -> crimsonColor
+                                            pin.feasibility == FeasibilityRating.TIGHT -> ochreColor
+                                            else -> pineColor
+                                        }
+                                        drawCircle(color = cardBg, radius = outerRadius + 3.5f, center = pos)
+                                        drawCircle(color = pinFill, radius = outerRadius, center = pos)
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            if (pin.isBreakStop) "B" else pin.number.toString(),
+                                            pos.x,
+                                            pos.y - textHalfOffset,
+                                            pinNumberPaint
+                                        )
+                                    }
                                 }
                             }
                         }

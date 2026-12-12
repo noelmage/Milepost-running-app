@@ -88,6 +88,17 @@ service cloud.firestore {
         data.locked is bool &&
         data.transitMinutes is int && data.transitMinutes >= 0 && data.transitMinutes <= 180 &&
         data.congestionMinutes is int && data.congestionMinutes >= 0 && data.congestionMinutes <= 120 &&
+        (!('spotType' in data) || data.spotType in ['CHEER', 'BREAK']) &&
+        (!('breakCategory' in data) || data.breakCategory in ['', 'COFFEE', 'FOOD', 'REGROUP', 'REST']) &&
+        (!('plannedStayMinutes' in data) || (
+          data.plannedStayMinutes is int &&
+          data.plannedStayMinutes >= 0 &&
+          data.plannedStayMinutes <= 240
+        )) &&
+        (!('plannedStartEpochMillis' in data) || (
+          data.plannedStartEpochMillis is int &&
+          data.plannedStartEpochMillis >= 0
+        )) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -98,6 +109,11 @@ service cloud.firestore {
         data.assignedSpotId is string && data.assignedSpotId.size() <= 128 &&
         data.status in ['PLANNING', 'EN_ROUTE', 'AT_SPOT', 'CHEERING', 'DONE'] &&
         data.statusNote is string && data.statusNote.size() <= 140 &&
+        (!('skippedSpotIds' in data) || (
+          data.skippedSpotIds is list &&
+          data.skippedSpotIds.size() <= 50 &&
+          (data.skippedSpotIds.size() == 0 || data.skippedSpotIds[0] is string)
+        )) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -193,7 +209,8 @@ service cloud.firestore {
           incoming().keys().hasOnly([
             'orderIndex', 'name', 'distanceKm', 'latitude', 'longitude',
             'crowdNote', 'transitTip', 'locked', 'transitMinutes',
-            'congestionMinutes', 'createdAt', 'updatedAt'
+            'congestionMinutes', 'spotType', 'breakCategory', 'plannedStayMinutes',
+            'plannedStartEpochMillis', 'createdAt', 'updatedAt'
           ]) &&
           isPlanMember(planId) &&
           isPlanActive(planId);
@@ -206,7 +223,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'orderIndex', 'name', 'distanceKm', 'latitude', 'longitude',
             'crowdNote', 'transitTip', 'locked', 'transitMinutes',
-            'congestionMinutes', 'updatedAt'
+            'congestionMinutes', 'spotType', 'breakCategory', 'plannedStayMinutes',
+            'plannedStartEpochMillis', 'updatedAt'
           ]) &&
           isPlanMember(planId) &&
           isPlanActive(planId);
@@ -249,7 +267,7 @@ service cloud.firestore {
           ]) &&
           incoming().keys().hasOnly([
             'displayName', 'role', 'assignedSpotId', 'status',
-            'statusNote', 'createdAt', 'updatedAt'
+            'statusNote', 'skippedSpotIds', 'createdAt', 'updatedAt'
           ]) &&
           isPlanMember(planId) &&
           ((incoming().role == 'ORGANIZER' && isPlanOwner(planId)) || incoming().role == 'SUPPORTER');
@@ -262,7 +280,7 @@ service cloud.firestore {
           incoming().role == existing().role &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'assignedSpotId', 'status', 'statusNote', 'updatedAt'
+            'displayName', 'assignedSpotId', 'status', 'statusNote', 'skippedSpotIds', 'updatedAt'
           ]) &&
           isPlanMember(planId);
 

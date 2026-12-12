@@ -91,6 +91,34 @@ enum class FeasibilityRating(val label: String) {
     AT_RISK("At Risk")
 }
 
+enum class SpotType {
+    CHEER,
+    BREAK;
+
+    companion object {
+        fun fromWire(raw: String?): SpotType =
+            entries.firstOrNull { it.name == raw } ?: CHEER
+    }
+}
+
+enum class BreakCategory(val label: String, val shortLabel: String) {
+    COFFEE("Coffee & Cafe", "Coffee"),
+    FOOD("Lunch & Food", "Food"),
+    REGROUP("Regroup & Hangout", "Regroup"),
+    REST("Rest & Shade", "Rest");
+
+    companion object {
+        fun fromWire(raw: String?): BreakCategory? =
+            entries.firstOrNull { it.name == raw }
+    }
+}
+
+enum class SpotDifficulty(val label: String, val shortLabel: String, val subtitle: String) {
+    EASY("Easy to Reach", "Easy", "Comfortable buffer before runner ETA"),
+    TIGHT("Tight Squeeze", "Tight", "Move right after your previous cheer"),
+    STRETCH("Stretch / Squad Split", "Squad Split", "Ideal if a teammate covers the prior stop")
+}
+
 data class RoutePoint(
     val lat: Double = 0.0,
     val lng: Double = 0.0,
@@ -184,9 +212,18 @@ data class ViewingSpot(
     val locked: Boolean = false,
     val transitMinutes: Int = 0,
     val congestionMinutes: Int = 0,
+    val spotType: String = SpotType.CHEER.name,
+    val breakCategory: String = "",
+    val plannedStayMinutes: Int = 0,
+    val plannedStartEpochMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun parsedSpotType(): SpotType = SpotType.fromWire(spotType)
+    fun parsedBreakCategory(): BreakCategory? = BreakCategory.fromWire(breakCategory)
+    fun isBreakStop(): Boolean = parsedSpotType() == SpotType.BREAK
+    fun hasExplicitBreakTime(): Boolean = isBreakStop() && plannedStartEpochMillis > 0L
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -213,12 +250,22 @@ data class CrewMember(
     val assignedSpotId: String = "",
     val status: String = CrewStatus.PLANNING.name,
     val statusNote: String = "",
+    val skippedSpotIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun parsedRole(): CrewRole = CrewRole.fromWire(role)
     fun parsedStatus(): CrewStatus = CrewStatus.fromWire(status)
     fun isCheckedInAt(spotId: String): Boolean = assignedSpotId == spotId && status == CrewStatus.AT_SPOT.name
+    fun isSkipping(spotId: String): Boolean = spotId.isNotBlank() && skippedSpotIds.contains(spotId)
+}
+
+data class CrewSpotCoverage(
+    val attendingMembers: List<CrewMember> = emptyList(),
+    val checkedInMembers: List<CrewMember> = emptyList(),
+    val skippingMembers: List<CrewMember> = emptyList()
+) {
+    val isUncovered: Boolean get() = attendingMembers.isEmpty() && skippingMembers.isNotEmpty()
 }
 
 data class ComputedSpotSchedule(
@@ -232,7 +279,25 @@ data class ComputedSpotSchedule(
     val marginMinutes: Int,
     val feasibility: FeasibilityRating,
     val passedByRunner: Boolean,
-    val distanceFromPrevKm: Double?
+    val distanceFromPrevKm: Double?,
+    val isSkippedByMe: Boolean = false,
+    val isBreakStop: Boolean = false,
+    val breakArriveEpochMillis: Long? = null,
+    val breakAvailableMinutes: Int? = null,
+    val breakExceedsWindow: Boolean = false,
+    val previousAttendedSpotName: String? = null,
+    val nextAttendedCheerSpotName: String? = null,
+    val crewCoverage: CrewSpotCoverage = CrewSpotCoverage()
+)
+
+data class SuggestedSpotOption(
+    val candidate: CandidateSpot,
+    val difficulty: SpotDifficulty,
+    val runnerEtaEpochMillis: Long,
+    val estimatedTransferMinutes: Int,
+    val limitingMarginMinutes: Int,
+    val reasonText: String,
+    val alreadyInPlan: Boolean
 )
 
 data class LiveRaceTelemetry(

@@ -17,6 +17,9 @@ import com.example.domain.ParsedGpxCourse
 import com.example.domain.PresetMarathonCourses
 import com.example.domain.RouteImportEngine
 import com.example.domain.RoutePoint
+import com.example.domain.SpotType
+import com.example.domain.SuggestedSpotOption
+import com.example.domain.SuggestedSpotRanker
 import com.example.domain.TrafficLevel
 import com.example.domain.TravelMode
 import com.example.domain.UiState
@@ -62,6 +65,8 @@ data class PlanBuilderState(
     val arrivalBufferMinutes: Int = 15,
     val useMiles: Boolean = true,
     val previewSpots: List<ViewingSpot> = emptyList(),
+    val hasCustomSpotEdits: Boolean = false,
+    val suggestedOptions: List<SuggestedSpotOption> = emptyList(),
     val isSaving: Boolean = false,
     val saveError: String? = null
 ) {
@@ -82,7 +87,13 @@ data class PlanBuilderState(
 
     val activeCandidates: List<CandidateSpot>
         get() = if (courseSource == CourseSource.GPX && parsedGpx != null) {
-            parsedGpx.candidateSpots
+            parsedGpx.candidateSpots.ifEmpty {
+                SuggestedSpotRanker.generateRouteCandidates(
+                    parsedGpx.routePoints,
+                    parsedGpx.totalDistanceKm,
+                    useMiles
+                )
+            }
         } else {
             PresetMarathonCourses.findById(selectedPresetId)?.candidateSpots
                 ?: PresetMarathonCourses.boston.candidateSpots
@@ -154,6 +165,7 @@ class PlansHubViewModel(
                 courseSource = CourseSource.PRESET,
                 selectedPresetId = preset.id,
                 raceName = preset.name,
+                hasCustomSpotEdits = false,
                 gpxError = null,
                 saveError = null
             )
@@ -185,6 +197,7 @@ class PlansHubViewModel(
                             parsedGpx = parsed,
                             importedSourceLabel = "Route File",
                             raceName = parsed.name,
+                            hasCustomSpotEdits = false,
                             isParsingGpx = false,
                             gpxError = null
                         )
@@ -217,6 +230,7 @@ class PlansHubViewModel(
                             parsedGpx = parsed,
                             importedSourceLabel = "Google My Maps",
                             raceName = parsed.name,
+                            hasCustomSpotEdits = false,
                             isParsingGpx = false,
                             gpxError = null
                         )
@@ -354,7 +368,68 @@ class PlansHubViewModel(
     }
 
     fun toggleUnits(useMiles: Boolean) {
-        _builderState.update { it.copy(useMiles = useMiles) }
+        _builderState.update { state -> recomputePreview(state.copy(useMiles = useMiles)) }
+    }
+
+    fun toggleBuilderSuggestedSpot(candidate: CandidateSpot) {
+        _builderState.update { state ->
+            val existingIdx = state.previewSpots.indexOfFirst { spot ->
+                spot.name.equals(candidate.name, ignoreCase = true) ||
+                    kotlin.math.abs(spot.distanceKm - candidate.distanceKm) < 0.45
+            }
+            val nextSpots = if (existingIdx >= 0) {
+                if (state.previewSpots.size <= 1) {
+                    state.previewSpots
+                } else {
+                    state.previewSpots.filterIndexed { idx, _ -> idx != existingIdx }
+                }
+            } else {
+                if (state.previewSpots.size >= 12) {
+                    state.previewSpots
+                } else {
+                    state.previewSpots + ViewingSpot(
+                        orderIndex = state.previewSpots.size,
+                        name = candidate.name,
+                        distanceKm = candidate.distanceKm,
+                        latitude = candidate.latitude,
+                        longitude = candidate.longitude,
+                        crowdNote = candidate.crowdNote,
+                        transitTip = candidate.transitTip,
+                        locked = true,
+                        transitMinutes = 0,
+                        congestionMinutes = 0,
+                        spotType = SpotType.CHEER.name
+                    )
+                }
+            }
+            recomputePreview(
+                state.copy(
+                    previewSpots = nextSpots,
+                    hasCustomSpotEdits = true
+                )
+            )
+        }
+    }
+
+    fun removeBuilderPreviewSpot(spot: ViewingSpot) {
+        _builderState.update { state ->
+            if (state.previewSpots.size <= 1) return@update state
+            val nextSpots = state.previewSpots.filterNot {
+                it.name == spot.name && kotlin.math.abs(it.distanceKm - spot.distanceKm) < 0.01
+            }
+            recomputePreview(
+                state.copy(
+                    previewSpots = nextSpots,
+                    hasCustomSpotEdits = true
+                )
+            )
+        }
+    }
+
+    fun resetBuilderSpotsToAuto() {
+        _builderState.update { state ->
+            recomputePreview(state.copy(hasCustomSpotEdits = false))
+        }
     }
 
     fun resetBuilder() {
@@ -445,15 +520,52 @@ class PlansHubViewModel(
     }
 
     private fun recomputePreview(state: PlanBuilderState): PlanBuilderState {
-        val optimized = ViewingSpotOptimizer.optimizeSpots(
+        val spots = if (!state.hasCustomSpotEdits || state.previewSpots.isEmpty()) {
+            ViewingSpotOptimizer.optimizeSpots(
+                candidates = state.activeCandidates,
+                targetPaceSecPerKm = state.targetPaceSecPerKm,
+                travelMode = state.travelMode,
+                trafficLevel = state.trafficLevel,
+                arrivalBufferMinutes = state.arrivalBufferMinutes,
+                maxSpots = 5
+            )
+        } else {
+            val sorted = state.previewSpots.sortedBy { it.distanceKm }
+            sorted.mapIndexed { idx, spot ->
+                val transfer = if (idx == 0) {
+                    null
+                } else {
+                    val prev = sorted[idx - 1]
+                    ViewingSpotOptimizer.estimateTransfer(
+                        prev.latitude,
+                        prev.longitude,
+                        spot.latitude,
+                        spot.longitude,
+                        state.travelMode,
+                        state.trafficLevel
+                    )
+                }
+                spot.copy(
+                    orderIndex = idx,
+                    transitMinutes = transfer?.baseTransitMinutes ?: 0,
+                    congestionMinutes = transfer?.congestionDelayMinutes ?: 0
+                )
+            }
+        }
+        val suggestions = SuggestedSpotRanker.rankSuggestions(
             candidates = state.activeCandidates,
-            targetPaceSecPerKm = state.targetPaceSecPerKm,
+            existingSpots = spots,
+            skippedSpotIds = emptySet(),
+            waveStartEpochMillis = state.waveStartEpochMillis(),
+            projectedPaceSecPerKm = state.targetPaceSecPerKm,
             travelMode = state.travelMode,
             trafficLevel = state.trafficLevel,
-            arrivalBufferMinutes = state.arrivalBufferMinutes,
-            maxSpots = 5
+            arrivalBufferMinutes = state.arrivalBufferMinutes
         )
-        return state.copy(previewSpots = optimized)
+        return state.copy(
+            previewSpots = spots,
+            suggestedOptions = suggestions
+        )
     }
 
     fun quickPacePresets(useMiles: Boolean): List<Pair<String, Int>> {

@@ -31,9 +31,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsSubway
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -99,6 +102,7 @@ fun CreatePlanScreen(
     var showRaceDatePicker by remember { mutableStateOf(false) }
     var showWaveTimePicker by remember { mutableStateOf(false) }
     var showFinishTimePicker by remember { mutableStateOf(false) }
+    var showSuggestedSpotsSheet by remember { mutableStateOf(false) }
 
     val gpxPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -687,18 +691,31 @@ fun CreatePlanScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
-                                    EditorialSectionKicker("Calculated Itinerary")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    EditorialSectionKicker(
+                                        if (state.hasCustomSpotEdits) "Customized Itinerary" else "Calculated Itinerary"
+                                    )
                                     Text(
-                                        text = "${state.previewSpots.size} Optimal Viewing Spots",
+                                        text = "${state.previewSpots.size} ${if (state.hasCustomSpotEdits) "Selected" else "Optimal"} Viewing Spots",
                                         style = MaterialTheme.typography.titleLarge
                                     )
                                 }
-                                Text(
-                                    text = state.trafficLevel.label,
-                                    style = MilepostTextStyles.TelemetrySmall,
-                                    color = MaterialTheme.colorScheme.tertiary
-                                )
+                                if (state.hasCustomSpotEdits) {
+                                    TextButton(
+                                        onClick = viewModel::resetBuilderSpotsToAuto,
+                                        modifier = Modifier.testTag("reset_auto_spots_button")
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Auto")
+                                    }
+                                } else {
+                                    Text(
+                                        text = state.trafficLevel.label,
+                                        style = MilepostTextStyles.TelemetrySmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
                             }
 
                             EditorialCourseMap(
@@ -716,7 +733,7 @@ fun CreatePlanScreen(
                                     (spot.distanceKm * state.targetPaceSecPerKm).roundToInt() * 1000L
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     MilepostMedallion(number = idx + 1, selected = false, passed = false)
@@ -741,6 +758,51 @@ fun CreatePlanScreen(
                                         text = RaceFormatters.formatClockTime(etaMillis),
                                         style = MilepostTextStyles.TelemetryMedium,
                                         color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (state.previewSpots.size > 1) {
+                                        IconButton(
+                                            onClick = { viewModel.removeBuilderPreviewSpot(spot) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("remove_preview_spot_$idx")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Remove ${spot.name}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (state.suggestedOptions.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = { showSuggestedSpotsSheet = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("browse_suggested_spots_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Explore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "Browse Suggested Spots (${state.suggestedOptions.size})",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                    Text(
+                                        text = "Ranked by reachability (Easy, Tight, or Squad Split) so your crew can pick quieter corners.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -875,6 +937,18 @@ fun CreatePlanScreen(
                     showMyMapsDialog = false
                 }
             }
+        )
+    }
+
+    if (showSuggestedSpotsSheet) {
+        CreatePlanSuggestedSpotsSheet(
+            suggestions = state.suggestedOptions,
+            selectedCount = state.previewSpots.size,
+            hasCustomSpotEdits = state.hasCustomSpotEdits,
+            useMiles = state.useMiles,
+            onToggleSpot = viewModel::toggleBuilderSuggestedSpot,
+            onResetToAuto = viewModel::resetBuilderSpotsToAuto,
+            onDismiss = { showSuggestedSpotsSheet = false }
         )
     }
 }
