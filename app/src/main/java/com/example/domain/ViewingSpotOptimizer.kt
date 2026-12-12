@@ -292,10 +292,12 @@ object PaceProjectionEngine {
         var prevAttendedSpot: ViewingSpot? = null
         var prevAttendedDepartureEpoch: Long? = null
         var prevAttendedCheerElapsedSec: Int? = null
+        var prevParkingHadPriorStop = false
         var attendedIndex = 0
 
         return sortedSpots.mapIndexed { idx, spot ->
             val isBreak = spot.isBreakStop()
+            val isParking = spot.isParkingStop()
             val isSkipped = spot.id.isNotBlank() && spot.id in skippedSpotIds
             val coverage = coverageFor(spot.id)
 
@@ -321,11 +323,12 @@ object PaceProjectionEngine {
                     distanceFromPrevKm = null,
                     isSkippedByMe = true,
                     isBreakStop = isBreak,
+                    isParkingStop = isParking,
                     crewCoverage = coverage
                 )
             }
 
-            if (isBreak) {
+            if (isParking) {
                 val priorSpot = prevAttendedSpot
                 val transferIn = if (priorSpot == null) {
                     null
@@ -337,6 +340,98 @@ object PaceProjectionEngine {
                     )
                 }
 
+                val nextAttendedCheer = sortedSpots
+                    .drop(idx + 1)
+                    .firstOrNull { it.isCheerStop() && (it.id.isBlank() || it.id !in skippedSpotIds) }
+
+                val walkToCheer = nextAttendedCheer?.let { cheer ->
+                    ViewingSpotOptimizer.estimateTransfer(
+                        spot.latitude, spot.longitude,
+                        cheer.latitude, cheer.longitude,
+                        TravelMode.WALK, trafficLevel
+                    )
+                }
+
+                val targetAnchorEta = if (nextAttendedCheer != null) {
+                    cheerEtaEpoch(nextAttendedCheer.distanceKm)
+                } else {
+                    cheerEtaEpoch(spot.distanceKm)
+                }
+
+                val walkMins = walkToCheer?.totalMinutes ?: 0
+                val parkByEpoch = targetAnchorEta - (walkMins + plan.arrivalBufferMinutes) * 60_000L
+                val leavePrevEpoch = if (transferIn != null) {
+                    parkByEpoch - transferIn.totalMinutes * 60_000L
+                } else {
+                    parkByEpoch
+                }
+
+                val marginMins = if (priorSpot == null || transferIn == null) {
+                    plan.arrivalBufferMinutes + 10
+                } else {
+                    val departPrev = prevAttendedDepartureEpoch ?: plan.waveStartEpochMillis
+                    val gapToParkByMins = ((parkByEpoch - departPrev) / 60_000.0).roundToInt()
+                    gapToParkByMins - transferIn.totalMinutes + plan.arrivalBufferMinutes
+                }
+
+                val rating = when {
+                    priorSpot == null -> FeasibilityRating.COMFORTABLE
+                    marginMins >= plan.arrivalBufferMinutes -> FeasibilityRating.COMFORTABLE
+                    marginMins >= 4 -> FeasibilityRating.TIGHT
+                    else -> FeasibilityRating.AT_RISK
+                }
+
+                val parkElapsedSec = elapsedAt(plan, parkByEpoch)
+                val passed = effectiveElapsedSeconds > elapsedAt(plan, targetAnchorEta) + 120
+
+                val arrivedAtParkingEpoch = if (priorSpot != null && transferIn != null) {
+                    (prevAttendedDepartureEpoch ?: plan.waveStartEpochMillis) + transferIn.totalMinutes * 60_000L
+                } else {
+                    parkByEpoch
+                }
+
+                prevParkingHadPriorStop = priorSpot != null
+                prevAttendedSpot = spot
+                prevAttendedDepartureEpoch = arrivedAtParkingEpoch
+                attendedIndex++
+
+                return@mapIndexed ComputedSpotSchedule(
+                    spot = spot,
+                    runnerEtaEpochMillis = targetAnchorEta,
+                    runnerElapsedSeconds = parkElapsedSec,
+                    recommendedLeavePrevEpochMillis = leavePrevEpoch,
+                    estimatedTransferMinutes = transferIn?.totalMinutes ?: 0,
+                    baseTransitMinutes = transferIn?.baseTransitMinutes ?: 0,
+                    congestionDelayMinutes = transferIn?.congestionDelayMinutes ?: 0,
+                    marginMinutes = marginMins,
+                    feasibility = rating,
+                    passedByRunner = passed,
+                    distanceFromPrevKm = transferIn?.groundDistanceKm,
+                    isSkippedByMe = false,
+                    isBreakStop = false,
+                    isParkingStop = true,
+                    parkByEpochMillis = parkByEpoch,
+                    parkingWalkMinutes = walkToCheer?.totalMinutes,
+                    parkingWalkDistanceKm = walkToCheer?.groundDistanceKm,
+                    previousAttendedSpotName = priorSpot?.name,
+                    nextAttendedCheerSpotName = nextAttendedCheer?.name,
+                    crewCoverage = coverage
+                )
+            }
+
+            if (isBreak) {
+                val priorSpot = prevAttendedSpot
+                val inboundMode = if (priorSpot?.isParkingStop() == true) TravelMode.WALK else travelMode
+                val transferIn = if (priorSpot == null) {
+                    null
+                } else {
+                    ViewingSpotOptimizer.estimateTransfer(
+                        priorSpot.latitude, priorSpot.longitude,
+                        spot.latitude, spot.longitude,
+                        inboundMode, trafficLevel
+                    )
+                }
+
                 val departPrevEpoch = prevAttendedDepartureEpoch ?: plan.waveStartEpochMillis
                 val autoArriveEpoch = departPrevEpoch + (transferIn?.totalMinutes ?: 0) * 60_000L
                 val arriveBreakEpoch = if (spot.plannedStartEpochMillis > 0L) {
@@ -345,9 +440,12 @@ object PaceProjectionEngine {
                     autoArriveEpoch
                 }
 
-                val nextAttendedCheer = sortedSpots
+                val nextAttendedNonBreak = sortedSpots
                     .drop(idx + 1)
                     .firstOrNull { !it.isBreakStop() && (it.id.isBlank() || it.id !in skippedSpotIds) }
+                val nextAttendedCheer = sortedSpots
+                    .drop(idx + 1)
+                    .firstOrNull { it.isCheerStop() && (it.id.isBlank() || it.id !in skippedSpotIds) }
 
                 val plannedStay = spot.plannedStayMinutes.coerceAtLeast(5)
                 val leaveBreakByEpoch: Long?
@@ -358,12 +456,26 @@ object PaceProjectionEngine {
 
                 if (nextAttendedCheer != null) {
                     val nextEta = cheerEtaEpoch(nextAttendedCheer.distanceKm)
-                    val transferOut = ViewingSpotOptimizer.estimateTransfer(
-                        spot.latitude, spot.longitude,
-                        nextAttendedCheer.latitude, nextAttendedCheer.longitude,
-                        travelMode, trafficLevel
-                    )
-                    val leaveEpoch = nextEta - (transferOut.totalMinutes + plan.arrivalBufferMinutes) * 60_000L
+                    val totalOutMins = if (nextAttendedNonBreak != null && nextAttendedNonBreak.isParkingStop()) {
+                        val toParking = ViewingSpotOptimizer.estimateTransfer(
+                            spot.latitude, spot.longitude,
+                            nextAttendedNonBreak.latitude, nextAttendedNonBreak.longitude,
+                            travelMode, trafficLevel
+                        )
+                        val walkFromParking = ViewingSpotOptimizer.estimateTransfer(
+                            nextAttendedNonBreak.latitude, nextAttendedNonBreak.longitude,
+                            nextAttendedCheer.latitude, nextAttendedCheer.longitude,
+                            TravelMode.WALK, trafficLevel
+                        )
+                        toParking.totalMinutes + walkFromParking.totalMinutes
+                    } else {
+                        ViewingSpotOptimizer.estimateTransfer(
+                            spot.latitude, spot.longitude,
+                            nextAttendedCheer.latitude, nextAttendedCheer.longitude,
+                            travelMode, trafficLevel
+                        ).totalMinutes
+                    }
+                    val leaveEpoch = nextEta - (totalOutMins + plan.arrivalBufferMinutes) * 60_000L
                     val avail = ((leaveEpoch - arriveBreakEpoch) / 60_000L).toInt()
                     leaveBreakByEpoch = leaveEpoch
                     availableMinutes = avail
@@ -408,6 +520,8 @@ object PaceProjectionEngine {
                     distanceFromPrevKm = transferIn?.groundDistanceKm,
                     isSkippedByMe = false,
                     isBreakStop = true,
+                    isParkingStop = false,
+                    inboundFromParking = priorSpot?.isParkingStop() == true,
                     breakArriveEpochMillis = arriveBreakEpoch,
                     breakAvailableMinutes = availableMinutes,
                     breakExceedsWindow = exceedsWindow,
@@ -422,19 +536,23 @@ object PaceProjectionEngine {
             val runnerElapsedSec = elapsedAt(plan, etaEpoch)
 
             val priorSpot = prevAttendedSpot
+            val fromParking = priorSpot?.isParkingStop() == true
             val transfer = if (attendedIndex == 0 || priorSpot == null) {
                 null
             } else {
                 ViewingSpotOptimizer.estimateTransfer(
                     priorSpot.latitude, priorSpot.longitude,
                     spot.latitude, spot.longitude,
-                    travelMode, trafficLevel
+                    if (fromParking) TravelMode.WALK else travelMode,
+                    trafficLevel
                 )
             }
 
             val marginMinutes = if (transfer == null) {
                 plan.arrivalBufferMinutes + 10
-            } else if (priorSpot != null && !priorSpot.isBreakStop() && prevAttendedCheerElapsedSec != null) {
+            } else if (fromParking && !prevParkingHadPriorStop) {
+                plan.arrivalBufferMinutes + 10
+            } else if (priorSpot != null && priorSpot.isCheerStop() && prevAttendedCheerElapsedSec != null) {
                 val gapMinutes = ((runnerElapsedSec - prevAttendedCheerElapsedSec) / 60.0).roundToInt()
                 gapMinutes - transfer.totalMinutes
             } else {
@@ -450,7 +568,7 @@ object PaceProjectionEngine {
             }
 
             val rating = when {
-                attendedIndex == 0 -> FeasibilityRating.COMFORTABLE
+                attendedIndex == 0 || (fromParking && !prevParkingHadPriorStop) -> FeasibilityRating.COMFORTABLE
                 marginMinutes >= plan.arrivalBufferMinutes -> FeasibilityRating.COMFORTABLE
                 marginMinutes >= 4 -> FeasibilityRating.TIGHT
                 else -> FeasibilityRating.AT_RISK
@@ -461,6 +579,7 @@ object PaceProjectionEngine {
             prevAttendedCheerElapsedSec = runnerElapsedSec
             prevAttendedDepartureEpoch = etaEpoch
             prevAttendedSpot = spot
+            prevParkingHadPriorStop = false
             attendedIndex++
 
             ComputedSpotSchedule(
@@ -477,6 +596,8 @@ object PaceProjectionEngine {
                 distanceFromPrevKm = transfer?.groundDistanceKm,
                 isSkippedByMe = false,
                 isBreakStop = false,
+                isParkingStop = false,
+                inboundFromParking = fromParking,
                 previousAttendedSpotName = priorSpot?.name,
                 crewCoverage = coverage
             )
@@ -516,7 +637,7 @@ object PaceProjectionEngine {
         }
 
         val position = ViewingSpotOptimizer.interpolatePointAtKm(routePoints, estimatedKm)
-        val nextSpot = schedule.firstOrNull { !it.passedByRunner && !it.isSkippedByMe && !it.isBreakStop }
+        val nextSpot = schedule.firstOrNull { !it.passedByRunner && !it.isSkippedByMe && !it.isBreakStop && !it.isParkingStop }
             ?: schedule.firstOrNull { !it.passedByRunner && !it.isSkippedByMe }
         val minsUntilNext = nextSpot?.let {
             ((it.runnerElapsedSeconds - effectiveElapsedSeconds) / 60.0).roundToInt().coerceAtLeast(0)

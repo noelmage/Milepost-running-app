@@ -20,10 +20,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -41,8 +44,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +61,12 @@ import com.example.domain.SplitCheckIn
 import com.example.ui.components.FeasibilityBadge
 import com.example.ui.components.MilepostMedallion
 import com.example.ui.theme.MilepostTextStyles
+import com.example.ui.theme.OnParkingBlueContainerDark
+import com.example.ui.theme.OnParkingBlueContainerLight
+import com.example.ui.theme.ParkingBlueContainerDark
+import com.example.ui.theme.ParkingBlueContainerLight
+import com.example.ui.theme.ParkingBlueDark
+import com.example.ui.theme.ParkingBlueLight
 
 @Composable
 fun ViewingSpotGuidebookCard(
@@ -79,6 +90,24 @@ fun ViewingSpotGuidebookCard(
     onEditBreakTime: () -> Unit = {},
     onRemove: () -> Unit
 ) {
+    if (item.isParkingStop) {
+        ParkingStopGuidebookCard(
+            item = item,
+            useMiles = useMiles,
+            selected = selected,
+            assignedCrew = assignedCrew,
+            canModify = canModify,
+            checkedInHere = checkedInHere,
+            actionsEnabled = checkInEnabled,
+            onSelect = onSelect,
+            onNavigateDrive = onNavigateMaps,
+            onCheckInHere = onCheckInHere,
+            onToggleSkip = onToggleSkip,
+            onRemove = onRemove
+        )
+        return
+    }
+
     if (item.isBreakStop) {
         BreakStopGuidebookCard(
             item = item,
@@ -145,6 +174,15 @@ fun ViewingSpotGuidebookCard(
                         style = MilepostTextStyles.TelemetrySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (item.spot.address.isNotBlank() && !item.spot.address.equals(item.spot.name, ignoreCase = true)) {
+                        Text(
+                            text = item.spot.address,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
@@ -172,15 +210,21 @@ fun ViewingSpotGuidebookCard(
                 )
                 if (item.previousAttendedSpotName != null) {
                     Column(horizontalAlignment = Alignment.End) {
+                        val legLabel = if (item.inboundFromParking) {
+                            "${item.estimatedTransferMinutes}m walk from parking"
+                        } else {
+                            "${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd"
+                        }
                         Text(
-                            text = "${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd",
+                            text = legLabel,
                             style = MilepostTextStyles.TelemetrySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val leaveAt = item.recommendedLeavePrevEpochMillis
                         if (leaveAt != null) {
+                            val leaveVerb = if (item.inboundFromParking) "Walk from" else "Leave"
                             Text(
-                                text = "Leave ${item.previousAttendedSpotName.take(16)} by ${RaceFormatters.formatClockTime(leaveAt)}",
+                                text = "$leaveVerb ${item.previousAttendedSpotName.take(16)} by ${RaceFormatters.formatClockTime(leaveAt)}",
                                 style = MilepostTextStyles.TelemetrySmall,
                                 color = MaterialTheme.colorScheme.secondary,
                                 maxLines = 1,
@@ -690,6 +734,313 @@ private fun BreakStopGuidebookCard(
                         Icon(
                             Icons.Filled.DeleteOutline,
                             contentDescription = "Remove break stop",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParkingStopGuidebookCard(
+    item: ComputedSpotSchedule,
+    useMiles: Boolean,
+    selected: Boolean,
+    assignedCrew: List<CrewMember>,
+    canModify: Boolean,
+    checkedInHere: Boolean,
+    actionsEnabled: Boolean,
+    onSelect: () -> Unit,
+    onNavigateDrive: () -> Unit,
+    onCheckInHere: () -> Unit,
+    onToggleSkip: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.3f
+    val parkingAccent = if (isDark) ParkingBlueDark else ParkingBlueLight
+    val parkingContainer = if (isDark) ParkingBlueContainerDark else ParkingBlueContainerLight
+    val onParkingContainer = if (isDark) OnParkingBlueContainerDark else OnParkingBlueContainerLight
+
+    if (item.isSkippedByMe) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onSelect)
+                .testTag("spot_card_${item.spot.id}")
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "P",
+                        style = MilepostTextStyles.TelemetryMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.spot.name,
+                        style = MaterialTheme.typography.titleSmall.copy(textDecoration = TextDecoration.LineThrough),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Parking pin · Skipped by you",
+                        style = MilepostTextStyles.TelemetrySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onToggleSkip,
+                    enabled = actionsEnabled,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("skip_spot_button_${item.spot.id}")
+                ) {
+                    Text("Use", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        return
+    }
+
+    Surface(
+        color = parkingContainer.copy(alpha = if (isDark) 0.42f else 0.48f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) parkingAccent else parkingAccent.copy(alpha = 0.42f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onSelect)
+            .testTag("spot_card_${item.spot.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(parkingAccent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LocalParking,
+                        contentDescription = "Parking stop",
+                        tint = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "PARKING PIN · NEAR ${RaceFormatters.formatDistance(item.spot.distanceKm, useMiles).uppercase()}",
+                        style = MilepostTextStyles.EditorialKicker,
+                        color = parkingAccent
+                    )
+                    Text(
+                        text = item.spot.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (item.spot.address.isNotBlank() && !item.spot.address.equals(item.spot.name, ignoreCase = true)) {
+                        Text(
+                            text = item.spot.address,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                val parkBy = item.parkByEpochMillis
+                if (parkBy != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = RaceFormatters.formatClockTime(parkBy),
+                            style = MilepostTextStyles.TelemetryMedium,
+                            color = parkingAccent
+                        )
+                        Text(
+                            text = "PARK BY",
+                            style = MilepostTextStyles.EditorialKicker,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Feasibility & Leave By with parking walk time folded in
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FeasibilityBadge(
+                    rating = item.feasibility,
+                    marginMinutes = item.marginMinutes
+                )
+                val leavePrev = item.recommendedLeavePrevEpochMillis
+                if (item.previousAttendedSpotName != null && leavePrev != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "${item.estimatedTransferMinutes}m travel + ${item.parkingWalkMinutes ?: 0}m walk",
+                            style = MilepostTextStyles.TelemetrySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Leave ${item.previousAttendedSpotName.take(16)} by ${RaceFormatters.formatClockTime(leavePrev)}",
+                            style = MilepostTextStyles.TelemetrySmall,
+                            color = parkingAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Walk-to-cheer summary pill
+            val walkMins = item.parkingWalkMinutes
+            val nextCheerName = item.nextAttendedCheerSpotName
+            if (walkMins != null && nextCheerName != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.DirectionsWalk,
+                            contentDescription = null,
+                            tint = parkingAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        val distPart = item.parkingWalkDistanceKm?.let { km ->
+                            " (${RaceFormatters.formatDistanceValue(km, useMiles)})"
+                        }.orEmpty()
+                        Text(
+                            text = "~${walkMins} min walk$distPart to $nextCheerName · included in Leave By margin",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            if (item.spot.crowdNote.isNotBlank()) {
+                Text(
+                    text = item.spot.crowdNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = onParkingContainer
+                )
+            }
+
+            CrewCoverageRow(
+                coverage = item.crewCoverage,
+                assignedCrew = assignedCrew,
+                spotId = item.spot.id,
+                isBreakStop = true
+            )
+
+            HorizontalDivider(color = parkingAccent.copy(alpha = 0.22f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onNavigateDrive,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = parkingAccent,
+                        contentColor = MaterialTheme.colorScheme.surface
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("navigate_drive_${item.spot.id}")
+                ) {
+                    Icon(Icons.Filled.DirectionsCar, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Drive", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onCheckInHere,
+                    enabled = actionsEnabled,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("check_in_spot_${item.spot.id}")
+                ) {
+                    if (!checkedInHere) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = if (checkedInHere) "Undo" else "Parked",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleSkip,
+                    enabled = actionsEnabled,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("skip_spot_button_${item.spot.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VisibilityOff,
+                        contentDescription = "Skip ${item.spot.name} parking stop",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (canModify) {
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.DeleteOutline,
+                            contentDescription = "Remove parking stop",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

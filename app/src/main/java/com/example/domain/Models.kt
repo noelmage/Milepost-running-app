@@ -93,7 +93,8 @@ enum class FeasibilityRating(val label: String) {
 
 enum class SpotType {
     CHEER,
-    BREAK;
+    BREAK,
+    PARKING;
 
     companion object {
         fun fromWire(raw: String?): SpotType =
@@ -213,6 +214,7 @@ data class ViewingSpot(
     val transitMinutes: Int = 0,
     val congestionMinutes: Int = 0,
     val spotType: String = SpotType.CHEER.name,
+    val address: String = "",
     val breakCategory: String = "",
     val plannedStayMinutes: Int = 0,
     val plannedStartEpochMillis: Long = 0L,
@@ -221,7 +223,9 @@ data class ViewingSpot(
 ) {
     fun parsedSpotType(): SpotType = SpotType.fromWire(spotType)
     fun parsedBreakCategory(): BreakCategory? = BreakCategory.fromWire(breakCategory)
+    fun isCheerStop(): Boolean = parsedSpotType() == SpotType.CHEER
     fun isBreakStop(): Boolean = parsedSpotType() == SpotType.BREAK
+    fun isParkingStop(): Boolean = parsedSpotType() == SpotType.PARKING
     fun hasExplicitBreakTime(): Boolean = isBreakStop() && plannedStartEpochMillis > 0L
 }
 
@@ -282,6 +286,11 @@ data class ComputedSpotSchedule(
     val distanceFromPrevKm: Double?,
     val isSkippedByMe: Boolean = false,
     val isBreakStop: Boolean = false,
+    val isParkingStop: Boolean = false,
+    val parkByEpochMillis: Long? = null,
+    val parkingWalkMinutes: Int? = null,
+    val parkingWalkDistanceKm: Double? = null,
+    val inboundFromParking: Boolean = false,
     val breakArriveEpochMillis: Long? = null,
     val breakAvailableMinutes: Int? = null,
     val breakExceedsWindow: Boolean = false,

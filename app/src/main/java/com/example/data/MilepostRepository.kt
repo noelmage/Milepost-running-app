@@ -332,12 +332,40 @@ class MilepostRepository(
             existingSpotIds.filter { it.isNotBlank() }.forEach { oldId ->
                 batch.delete(planRef.collection("spots").document(oldId))
             }
-            newSpots.take(15).forEachIndexed { idx, spot ->
+            newSpots.take(25).forEachIndexed { idx, spot ->
                 val newRef = planRef.collection("spots").document()
                 batch.set(newRef, spotToCreateMap(spot.copy(orderIndex = idx)))
             }
             batch.commit().await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, FirestoreArea.SPOTS)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addSpotsBatch(
+        planId: String,
+        newSpots: List<ViewingSpot>,
+        replaceSpotIds: List<String> = emptyList()
+    ): Result<Int> {
+        return try {
+            requireUserId()
+            val bounded = newSpots.take(25)
+            require(bounded.isNotEmpty()) { "Select at least one stop to import." }
+            val planRef = db.collection("cheerPlans").document(planId)
+            val batch = db.batch()
+            replaceSpotIds.filter { it.isNotBlank() }.forEach { oldId ->
+                batch.delete(planRef.collection("spots").document(oldId))
+            }
+            bounded.forEachIndexed { idx, spot ->
+                val newRef = planRef.collection("spots").document()
+                batch.set(newRef, spotToCreateMap(spot.copy(orderIndex = spot.orderIndex.coerceIn(0, 50).takeIf { it > 0 } ?: idx)))
+            }
+            batch.commit().await()
+            Result.success(bounded.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -656,6 +684,7 @@ class MilepostRepository(
     private fun spotToCreateMap(spot: ViewingSpot): Map<String, Any> = spotFields(spot) + mapOf(
         "orderIndex" to spot.orderIndex.coerceIn(0, 50),
         "spotType" to spot.parsedSpotType().name,
+        "address" to spot.address.trim().take(160),
         "breakCategory" to (spot.parsedBreakCategory()?.name ?: ""),
         "plannedStayMinutes" to spot.plannedStayMinutes.coerceIn(0, 240),
         "plannedStartEpochMillis" to spot.plannedStartEpochMillis.coerceAtLeast(0L),

@@ -355,3 +355,53 @@ test("Crew members can sync personal skippedSpotIds and add validated BREAK stop
   );
 });
 
+test("Crew members can add and update validated PARKING stops with optional street address", async () => {
+  const now = new Date(Date.now() - 5000);
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const planPath = "cheerPlans/plan_parking";
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(planPath).set(
+      validPlanPayload(ALICE_UID, "PRK42A", {
+        memberUids: [ALICE_UID, BOB_UID],
+      })
+    );
+  });
+
+  await assertSucceeds(
+    bobDb.doc(`${planPath}/spots/park_1`).set(
+      validSpotPayload({
+        name: "682 St Clair Ave SW",
+        distanceKm: 41.8,
+        spotType: "PARKING",
+        address: "682 St Clair Ave SW, Huntsville, AL",
+        crowdNote: "Park here to walk to the finish line",
+      })
+    )
+  );
+
+  await assertSucceeds(
+    bobDb.doc(`${planPath}/spots/park_1`).update({
+      address: "682 St Clair Ave SW, Huntsville, AL 35801",
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    bobDb.doc(`${planPath}/spots/park_bad_addr`).set(
+      validSpotPayload({
+        spotType: "PARKING",
+        address: "A".repeat(161),
+      })
+    )
+  );
+
+  await assertFails(
+    bobDb.doc(`${planPath}/spots/park_1`).update({
+      address: 12345,
+      updatedAt: now,
+    })
+  );
+});
+
+

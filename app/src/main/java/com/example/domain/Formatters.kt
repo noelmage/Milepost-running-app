@@ -79,7 +79,24 @@ object RaceFormatters {
         sb.appendLine("Viewing Stations:")
         schedule.forEachIndexed { idx, item ->
             val skipTag = if (item.isSkippedByMe) " [Skipped by me]" else ""
-            if (item.isBreakStop) {
+            if (item.isParkingStop) {
+                val parkByText = item.parkByEpochMillis?.let { "Park by ${formatClockTime(it)}" } ?: "Parking Stop"
+                val walkPart = item.parkingWalkMinutes?.let { mins ->
+                    val target = item.nextAttendedCheerSpotName?.let { " to $it" }.orEmpty()
+                    " · ${mins}m walk$target"
+                }.orEmpty()
+                sb.appendLine(
+                    "${idx + 1}. [Parking] ${item.spot.name} — $parkByText$walkPart$skipTag"
+                )
+                if (item.spot.address.isNotBlank()) {
+                    sb.appendLine("   Address: ${item.spot.address}")
+                }
+                if (item.previousAttendedSpotName != null && item.recommendedLeavePrevEpochMillis != null && !item.isSkippedByMe) {
+                    sb.appendLine(
+                        "   Leave ${item.previousAttendedSpotName} by ${formatClockTime(item.recommendedLeavePrevEpochMillis)} (${item.feasibility.label})"
+                    )
+                }
+            } else if (item.isBreakStop) {
                 val catLabel = item.spot.parsedBreakCategory()?.shortLabel ?: "Break"
                 val arriveText = item.breakArriveEpochMillis?.let {
                     if (item.spot.hasExplicitBreakTime()) "Meet at ${formatClockTime(it)}"
@@ -96,9 +113,16 @@ object RaceFormatters {
                 sb.appendLine(
                     "${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}$skipTag"
                 )
+                if (item.spot.address.isNotBlank()) {
+                    sb.appendLine("   Address: ${item.spot.address}")
+                }
                 val leaveEpoch = item.recommendedLeavePrevEpochMillis
                 if (leaveEpoch != null && !item.isSkippedByMe) {
-                    val verb = if (item.estimatedTransferMinutes == 0) "Arrive by" else "Leave by"
+                    val verb = when {
+                        item.inboundFromParking -> "Walk from parking by"
+                        item.estimatedTransferMinutes == 0 -> "Arrive by"
+                        else -> "Leave by"
+                    }
                     val transferPart = if (item.estimatedTransferMinutes > 0) {
                         " (${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd · ${item.feasibility.label})"
                     } else {

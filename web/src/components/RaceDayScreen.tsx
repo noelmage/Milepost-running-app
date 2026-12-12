@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Car,
   CheckCircle2,
   Clock,
   CloudOff,
@@ -46,12 +47,13 @@ import {
   RACE_STATUS_LABELS,
   RoutePoint,
   SplitCheckIn,
+  SpotType,
   TRAFFIC_LEVELS,
   TRAVEL_MODES,
   TrafficLevel,
   TravelMode,
   ViewingSpot,
-  isBreakStop,
+  isCheerStop,
   isCrewCheckedInAt,
   isSpotUncovered,
 } from '../domain/models';
@@ -59,6 +61,7 @@ import {
   buildMapsNavigationUrl,
   formatClockTime,
   formatDistance,
+  formatDistanceValue,
   formatDurationHms,
   formatPace,
   formatPaceDelta,
@@ -133,6 +136,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   const [logSplitOpen, setLogSplitOpen] = useState(false);
   const [addSpotPin, setAddSpotPin] = useState<RoutePoint | null>(null);
   const [addStopInitialTab, setAddStopInitialTab] = useState<AddStopTab>('suggested');
+  const [addStopInitialSpotType, setAddStopInitialSpotType] = useState<SpotType>('CHEER');
   const [addSpotOpen, setAddSpotOpen] = useState(false);
   const [editingBreakItem, setEditingBreakItem] = useState<ComputedSpotSchedule | null>(null);
   const [reoptOpen, setReoptOpen] = useState(false);
@@ -463,10 +467,10 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         args.arrivalBufferMinutes,
         5,
       );
-      // Preserve user-added break stops while replacing cheer stops
-      const cheerIdsToReplace = spots.filter((s) => !isBreakStop(s)).map((s) => s.id);
+      // Preserve user-added parking pins and break stops while replacing cheer stops
+      const cheerIdsToReplace = spots.filter((s) => isCheerStop(s)).map((s) => s.id);
       await repo.replaceSpots(plan.id, cheerIdsToReplace, optimized);
-      showToast('Cheer stations re-optimized (break stops preserved)!');
+      showToast('Cheer stations re-optimized (parking & break stops preserved)!');
     } else {
       showToast('Transit & crowd settings updated.');
     }
@@ -661,7 +665,21 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             type="button"
             onClick={() => {
               setAddSpotPin(null);
+              setAddStopInitialTab('custom');
+              setAddStopInitialSpotType('PARKING');
+              setAddSpotOpen(true);
+            }}
+            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--parking)]/45 bg-[var(--parking-container)] px-3 text-xs font-semibold text-[var(--on-parking-container)]"
+          >
+            <Car className="h-3.5 w-3.5" />
+            Parking
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddSpotPin(null);
               setAddStopInitialTab('break');
+              setAddStopInitialSpotType('CHEER');
               setAddSpotOpen(true);
             }}
             className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-container)] px-3 text-xs font-semibold text-[var(--on-accent-container)]"
@@ -674,6 +692,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             onClick={() => {
               setAddSpotPin(null);
               setAddStopInitialTab('suggested');
+              setAddStopInitialSpotType('CHEER');
               setAddSpotOpen(true);
             }}
             className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--primary)]/40 bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)]"
@@ -694,14 +713,14 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           {(() => {
             let cheerNumber = 0;
             return schedule.map((item) => {
-              if (!item.isBreakStop) {
+              if (!item.isBreakStop && !item.isParkingStop) {
                 cheerNumber += 1;
               }
               const displayCheerNum = cheerNumber;
               const amIHere = myMember ? isCrewCheckedInAt(myMember, item.spot.id) : false;
               const isSelected = selectedSpotId === item.spot.id;
               const { attendingMembers, checkedInMembers, skippingMembers } = item.crewCoverage;
-              const uncovered = !item.isBreakStop && isSpotUncovered(item.crewCoverage);
+              const uncovered = isCheerStop(item.spot) && isSpotUncovered(item.crewCoverage);
 
               const badgeClass =
                 item.feasibility === 'COMFORTABLE'
@@ -926,6 +945,198 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                 );
               }
 
+              /* ── Standalone Parking Pin Card ── */
+              if (item.isParkingStop) {
+                const parkByEpoch = item.parkByEpochMillis ?? item.runnerEtaEpochMillis;
+                const isFirstAttended = item.previousAttendedSpotName === null;
+
+                return (
+                  <article
+                    key={item.spot.id}
+                    onClick={() => setSelectedSpotId(item.spot.id)}
+                    className={`rounded-2xl border p-4 transition ${
+                      item.isSkippedByMe
+                        ? 'border-dashed border-[var(--border)] bg-[var(--surface)]/75 opacity-70'
+                        : isSelected
+                          ? 'border-[var(--parking)] bg-[var(--surface)] ring-2 ring-[var(--parking)]/25'
+                          : 'border-[var(--parking)]/45 bg-[var(--surface)]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <span
+                          className={`font-mono-num flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-sm font-extrabold text-white ${
+                            item.isSkippedByMe ? 'bg-[var(--muted)]' : 'bg-[var(--parking)]'
+                          }`}
+                        >
+                          P
+                        </span>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-full bg-[var(--parking-container)] px-2 py-0.5 text-[10px] font-bold text-[var(--on-parking-container)] uppercase">
+                              Parking Pin
+                            </span>
+                            {item.isSkippedByMe ? (
+                              <span className="rounded-full bg-[var(--surface-variant)] px-2 py-0.5 text-[10px] font-bold text-[var(--muted)]">
+                                Skipped by you
+                              </span>
+                            ) : (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}
+                              >
+                                {FEASIBILITY_LABELS[item.feasibility]}
+                                {!isFirstAttended
+                                  ? ` (${item.marginMinutes >= 0 ? '+' : ''}${item.marginMinutes}m)`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="font-display mt-1 text-base leading-snug font-bold text-[var(--foreground)]">
+                            {item.spot.name}
+                          </h3>
+                          {item.spot.address ? (
+                            <p className="mt-0.5 text-xs text-[var(--muted)]">{item.spot.address}</p>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div className="font-mono-num text-base font-bold text-[var(--parking)]">
+                          {formatClockTime(parkByEpoch)}
+                        </div>
+                        <div className="font-mono-num text-[11px] text-[var(--muted)]">
+                          {!item.isSkippedByMe && item.recommendedLeavePrevEpochMillis !== null
+                            ? isFirstAttended
+                              ? 'Park by'
+                              : `Leave ${formatClockTime(item.recommendedLeavePrevEpochMillis)}`
+                            : 'Park by'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {!item.isSkippedByMe &&
+                    (item.parkingWalkMinutes ?? 0) > 0 &&
+                    item.nextAttendedCheerSpotName ? (
+                      <div className="mt-2.5 rounded-xl bg-[var(--parking-container)]/55 px-3 py-1.5 text-[11px] font-semibold text-[var(--on-parking-container)]">
+                        ~{item.parkingWalkMinutes}m walk (
+                        {formatDistanceValue(item.parkingWalkDistanceKm ?? 0, plan.useMiles)}) to{' '}
+                        {item.nextAttendedCheerSpotName}
+                      </div>
+                    ) : null}
+
+                    {!item.isSkippedByMe &&
+                    item.previousAttendedSpotName &&
+                    item.estimatedTransferMinutes > 0 ? (
+                      <div className="mt-2 rounded-xl bg-[var(--background)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
+                        Drive from {item.previousAttendedSpotName}:{' '}
+                        <strong className="font-mono-num text-[var(--foreground)]">
+                          {item.estimatedTransferMinutes}m
+                        </strong>{' '}
+                        ({item.baseTransitMinutes}m move + {item.congestionDelayMinutes}m crowd)
+                      </div>
+                    ) : null}
+
+                    {item.spot.crowdNote || item.spot.transitTip ? (
+                      <div className="mt-2 space-y-1 text-xs leading-relaxed text-[var(--muted)]">
+                        {item.spot.crowdNote ? <p>{item.spot.crowdNote}</p> : null}
+                        {item.spot.transitTip ? (
+                          <p className="font-medium text-[var(--parking)]">{item.spot.transitTip}</p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {crew.length > 0 && checkedInMembers.length > 0 ? (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        {checkedInMembers.map((member) => (
+                          <span
+                            key={member.id}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--parking-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--on-parking-container)]"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            {member.displayName} parked
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--border)]/60 pt-3">
+                      {!item.isSkippedByMe ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCheckInToggle(item.spot);
+                          }}
+                          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+                            amIHere
+                              ? 'bg-[var(--parking)] text-white'
+                              : 'border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-variant)]'
+                          }`}
+                        >
+                          <Car className="h-3.5 w-3.5" />
+                          {amIHere ? 'Parked (Undo)' : 'Parked'}
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggleSkipSpot(item);
+                        }}
+                        className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+                          item.isSkippedByMe
+                            ? 'border-[var(--parking)] bg-[var(--parking-container)] text-[var(--on-parking-container)]'
+                            : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        {item.isSkippedByMe ? (
+                          <>
+                            <Eye className="h-3.5 w-3.5" />
+                            Use Parking
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="h-3.5 w-3.5" />
+                            Skip
+                          </>
+                        )}
+                      </button>
+
+                      <a
+                        href={buildMapsNavigationUrl(
+                          item.spot.latitude,
+                          item.spot.longitude,
+                          item.spot.name,
+                          'driving',
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--parking)] px-3 text-xs font-semibold text-white hover:opacity-90"
+                      >
+                        <Navigation className="h-3.5 w-3.5" />
+                        Drive
+                      </a>
+
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.spot.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          repo.deleteSpot(plan.id, item.spot.id).catch((err) =>
+                            showToast((err as Error)?.message || 'Could not remove parking pin.'),
+                          );
+                        }}
+                        className="ml-auto flex h-[38px] w-[38px] items-center justify-center rounded-xl text-[var(--subtle)] hover:bg-[var(--destructive-container)] hover:text-[var(--on-destructive-container)]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </article>
+                );
+              }
+
               /* ── Cheer Station Card ── */
               const mySplitHere = findSpotSplitByMe(item.spot);
               const isFirstAttended = item.previousAttendedSpotName === null;
@@ -962,6 +1173,9 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                         <h3 className="font-display text-base leading-snug font-bold text-[var(--foreground)]">
                           {item.spot.name}
                         </h3>
+                        {item.spot.address ? (
+                          <p className="mt-0.5 text-xs text-[var(--muted)]">{item.spot.address}</p>
+                        ) : null}
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted)]">
                           <span className="font-mono-num font-semibold text-[var(--foreground)]">
                             {formatDistance(item.spot.distanceKm, plan.useMiles)}
@@ -995,7 +1209,11 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                       </div>
                       {!item.isSkippedByMe && item.recommendedLeavePrevEpochMillis !== null ? (
                         <div className="font-mono-num text-[11px] text-[var(--muted)]">
-                          {isFirstAttended ? 'Arrive' : 'Leave'}{' '}
+                          {item.inboundFromParking
+                            ? 'Walk by'
+                            : isFirstAttended
+                              ? 'Arrive'
+                              : 'Leave'}{' '}
                           {formatClockTime(item.recommendedLeavePrevEpochMillis)}
                         </div>
                       ) : (
@@ -1008,12 +1226,20 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                   {!item.isSkippedByMe &&
                   item.previousAttendedSpotName &&
                   item.estimatedTransferMinutes > 0 ? (
-                    <div className="mt-2.5 rounded-xl bg-[var(--background)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
-                      Transfer from {item.previousAttendedSpotName}:{' '}
-                      <strong className="font-mono-num text-[var(--foreground)]">
+                    <div
+                      className={`mt-2.5 rounded-xl px-3 py-1.5 text-[11px] ${
+                        item.inboundFromParking
+                          ? 'bg-[var(--parking-container)]/45 text-[var(--on-parking-container)]'
+                          : 'bg-[var(--background)] text-[var(--muted)]'
+                      }`}
+                    >
+                      {item.inboundFromParking ? 'Walk from ' : 'Transfer from '}
+                      {item.previousAttendedSpotName}:{' '}
+                      <strong className="font-mono-num">
                         {item.estimatedTransferMinutes}m
                       </strong>{' '}
-                      ({item.baseTransitMinutes}m move + {item.congestionDelayMinutes}m crowd)
+                      ({item.baseTransitMinutes}m {item.inboundFromParking ? 'walk' : 'move'} +{' '}
+                      {item.congestionDelayMinutes}m crowd)
                     </div>
                   ) : null}
 
@@ -1558,6 +1784,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                 onLongPressRoute={(pt) => {
                   setAddSpotPin(pt);
                   setAddStopInitialTab('custom');
+                  setAddStopInitialSpotType('CHEER');
                   setAddSpotOpen(true);
                 }}
                 className="h-[58vh] min-h-[340px] lg:h-[calc(100vh-140px)]"
@@ -1572,7 +1799,9 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                     <div className="font-mono-num text-xs text-[var(--muted)]">
                       {selectedSchedule.isBreakStop
                         ? `Meet ${formatClockTime(selectedSchedule.breakArriveEpochMillis ?? selectedSchedule.runnerEtaEpochMillis)} · ${selectedSchedule.spot.plannedStayMinutes || 25}m Break`
-                        : `${formatDistance(selectedSchedule.spot.distanceKm, plan.useMiles)} · ETA ${formatClockTime(selectedSchedule.runnerEtaEpochMillis)} · ${FEASIBILITY_LABELS[selectedSchedule.feasibility]}`}
+                        : selectedSchedule.isParkingStop
+                          ? `Parking · Park by ${formatClockTime(selectedSchedule.parkByEpochMillis ?? selectedSchedule.runnerEtaEpochMillis)}${(selectedSchedule.parkingWalkMinutes ?? 0) > 0 ? ` · ${selectedSchedule.parkingWalkMinutes}m walk` : ''}`
+                          : `${formatDistance(selectedSchedule.spot.distanceKm, plan.useMiles)} · ETA ${formatClockTime(selectedSchedule.runnerEtaEpochMillis)} · ${FEASIBILITY_LABELS[selectedSchedule.feasibility]}`}
                       {selectedSchedule.isSkippedByMe ? ' · Skipped' : ''}
                     </div>
                   </div>
@@ -1581,13 +1810,16 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                       selectedSchedule.spot.latitude,
                       selectedSchedule.spot.longitude,
                       selectedSchedule.spot.name,
+                      selectedSchedule.isParkingStop ? 'driving' : 'transit',
                     )}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 text-xs font-semibold text-white"
+                    className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-white ${
+                      selectedSchedule.isParkingStop ? 'bg-[var(--parking)]' : 'bg-[var(--primary)]'
+                    }`}
                   >
                     <Navigation className="h-3.5 w-3.5" />
-                    Go
+                    {selectedSchedule.isParkingStop ? 'Drive' : 'Go'}
                   </a>
                 </div>
               ) : null}
@@ -1660,6 +1892,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           suggestions={suggestedSpots}
           pinnedPoint={addSpotPin}
           initialTab={addStopInitialTab}
+          initialSpotType={addStopInitialSpotType}
           onClose={() => {
             setAddSpotOpen(false);
             setAddSpotPin(null);
@@ -1680,6 +1913,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
               breakCategory: null,
               plannedStayMinutes: 0,
               plannedStartEpochMillis: 0,
+              address: '',
             });
             showToast(`Added "${candidate.name}" to the itinerary.`);
           }}
@@ -1694,8 +1928,95 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
               breakCategory: null,
               plannedStayMinutes: 0,
               plannedStartEpochMillis: 0,
+              address: '',
             });
             showToast(`Added "${spot.name}" to the itinerary.`);
+          }}
+          onAddAddressSpot={async (spot) => {
+            await repo.addSpot(plan.id, {
+              orderIndex: spots.length,
+              name: spot.name,
+              distanceKm: spot.distanceKm,
+              latitude: spot.latitude,
+              longitude: spot.longitude,
+              crowdNote: spot.crowdNote,
+              transitTip:
+                spot.transitTip ||
+                (spot.spotType === 'PARKING'
+                  ? 'Tap Drive for turn-by-turn directions to this parking spot.'
+                  : 'Tap Directions for live walking or transit routing.'),
+              locked: true,
+              transitMinutes: 0,
+              congestionMinutes: 0,
+              spotType: spot.spotType,
+              breakCategory: null,
+              plannedStayMinutes: 0,
+              plannedStartEpochMillis: 0,
+              address: spot.address,
+            });
+            showToast(
+              spot.spotType === 'PARKING'
+                ? `Added parking pin "${spot.name}"!`
+                : `Added "${spot.name}" to the itinerary.`,
+            );
+          }}
+          onImportBulkStops={async (items, replaceExisting) => {
+            const ready = items.filter(
+              (i) => i.selected && i.latitude !== null && i.longitude !== null,
+            );
+            if (ready.length === 0) return;
+
+            const maxKm = Math.max(1, plan.totalDistanceKm);
+            const baseOrder = replaceExisting ? 0 : spots.length;
+            const builtSpots = ready.map((item, idx) => {
+              const rawKm = Math.min(maxKm, Math.max(0.05, item.snappedDistanceKm ?? 0.5));
+              const nextCheer = ready.slice(idx + 1).find((n) => n.spotType === 'CHEER');
+              let adjustedKm = rawKm;
+              if (item.spotType === 'PARKING' && nextCheer?.snappedDistanceKm != null) {
+                const nextKm = Math.min(maxKm, Math.max(0.1, nextCheer.snappedDistanceKm));
+                if (rawKm >= nextKm) adjustedKm = Math.max(0.05, nextKm - 0.03);
+              }
+              const offMeters = item.offCourseMeters ?? 0;
+              const offTip =
+                offMeters >= 120
+                  ? `~${formatDistanceValue(offMeters / 1000, plan.useMiles)} ${
+                      item.spotType === 'PARKING'
+                        ? 'from course · Tap Drive for parking directions.'
+                        : 'off course · Tap Directions for walking route.'
+                    }`
+                  : item.spotType === 'PARKING'
+                    ? 'Tap Drive for turn-by-turn parking directions.'
+                    : 'Tap Directions for live routing.';
+
+              return {
+                orderIndex: Math.min(50, baseOrder + idx),
+                name: (item.name.trim() || item.queryAddress).slice(0, 80),
+                distanceKm: adjustedKm,
+                latitude: item.latitude as number,
+                longitude: item.longitude as number,
+                crowdNote: item.note.trim().slice(0, 200),
+                transitTip: offTip.slice(0, 200),
+                locked: true,
+                transitMinutes: 0,
+                congestionMinutes: 0,
+                spotType: item.spotType,
+                breakCategory: null,
+                plannedStayMinutes: 0,
+                plannedStartEpochMillis: 0,
+                address: item.address.trim().slice(0, 160),
+              };
+            });
+
+            const replaceIds = replaceExisting
+              ? spots.filter((s) => s.spotType !== 'BREAK').map((s) => s.id)
+              : [];
+
+            await repo.addSpotsBatch(plan.id, builtSpots, replaceIds);
+            const pCount = builtSpots.filter((s) => s.spotType === 'PARKING').length;
+            const cCount = builtSpots.length - pCount;
+            showToast(
+              `Imported ${builtSpots.length} stops (${cCount} cheer${pCount > 0 ? `, ${pCount} parking` : ''})!`,
+            );
           }}
           onAddBreakStop={async (breakArgs) => {
             await repo.addBreakStop({

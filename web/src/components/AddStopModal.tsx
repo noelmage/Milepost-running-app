@@ -4,6 +4,7 @@ import {
   Coffee,
   Compass,
   Link2,
+  ListChecks,
   Loader2,
   MapPin,
   Plus,
@@ -13,6 +14,7 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
+import { BulkAddressPreviewItem } from '../data/addressGeocoder';
 import {
   NearbyBreakPlace,
   NearbyPlacesState,
@@ -26,19 +28,24 @@ import {
   CandidateSpot,
   CheerPlan,
   ComputedSpotSchedule,
-  KM_PER_MILE,
   RoutePoint,
   SPOT_DIFFICULTY_LABELS,
+  SpotType,
   SuggestedSpotOption,
   ViewingSpot,
   isBreakStop,
+  isCheerStop,
 } from '../domain/models';
 import { formatClockTime, formatDistance } from '../domain/formatters';
 import { resolveBreakLocationInput } from '../domain/locationResolver';
-import { interpolatePointAtKm } from '../domain/paceEngine';
+import {
+  BulkAddressImportTabContent,
+  PinOrAddressTabContent,
+  SingleAddressSpotPayload,
+} from './AddressAndBulkImportTabs';
 import { BreakTimePickerCard } from './BreakTimePickerCard';
 
-export type AddStopTab = 'suggested' | 'custom' | 'break';
+export type AddStopTab = 'suggested' | 'custom' | 'bulk' | 'break';
 
 interface AddStopModalProps {
   plan: CheerPlan;
@@ -47,6 +54,7 @@ interface AddStopModalProps {
   suggestions: SuggestedSpotOption[];
   pinnedPoint: RoutePoint | null;
   initialTab?: AddStopTab;
+  initialSpotType?: SpotType;
   onClose: () => void;
   onAddSuggestedSpot: (candidate: CandidateSpot) => Promise<void>;
   onAddCustomSpot: (spot: {
@@ -57,6 +65,11 @@ interface AddStopModalProps {
     crowdNote: string;
     transitTip: string;
   }) => Promise<void>;
+  onAddAddressSpot: (spot: SingleAddressSpotPayload) => Promise<void>;
+  onImportBulkStops: (
+    items: BulkAddressPreviewItem[],
+    replaceExisting: boolean,
+  ) => Promise<void>;
   onAddBreakStop: (args: {
     name: string;
     category: BreakCategory;
@@ -91,9 +104,12 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   suggestions,
   pinnedPoint,
   initialTab,
+  initialSpotType = 'CHEER',
   onClose,
   onAddSuggestedSpot,
   onAddCustomSpot,
+  onAddAddressSpot,
+  onImportBulkStops,
   onAddBreakStop,
 }) => {
   const defaultTab: AddStopTab = pinnedPoint ? 'custom' : (initialTab ?? 'suggested');
@@ -102,20 +118,9 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   const [addingCandidateName, setAddingCandidateName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // --- Custom Pin state ---
-  const defaultKm = pinnedPoint ? pinnedPoint.km : Math.min(plan.totalDistanceKm / 2, 16.0);
-  const [customName, setCustomName] = useState(
-    pinnedPoint ? `Pin at ${formatDistance(pinnedPoint.km, plan.useMiles)}` : '',
-  );
-  const [customDistInput, setCustomDistInput] = useState(
-    plan.useMiles ? (defaultKm / KM_PER_MILE).toFixed(1) : defaultKm.toFixed(1),
-  );
-  const [customCrowdNote, setCustomCrowdNote] = useState('');
-  const [customTransitTip, setCustomTransitTip] = useState('');
-
   // --- Break Stop state ---
   const cheerScheduleItems = useMemo(
-    () => schedule.filter((item) => !item.isBreakStop),
+    () => schedule.filter((item) => isCheerStop(item.spot)),
     [schedule],
   );
   // anchorIndex: -1 = before first cheer spot; 0..n-1 = after cheerScheduleItems[i]
@@ -278,43 +283,6 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
     return Math.min(plan.totalDistanceKm, afterSpot.distanceKm + 0.05);
   };
 
-  const handleSubmitCustom = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = customName.trim();
-    if (!cleanName) {
-      setError('Give this viewing spot a name.');
-      return;
-    }
-    const rawDist = parseFloat(customDistInput);
-    if (!Number.isFinite(rawDist) || rawDist < 0) {
-      setError('Enter a valid distance along the course.');
-      return;
-    }
-    const km = Math.min(plan.totalDistanceKm, plan.useMiles ? rawDist * KM_PER_MILE : rawDist);
-    const coord =
-      pinnedPoint && Math.abs(pinnedPoint.km - km) < 0.2
-        ? pinnedPoint
-        : interpolatePointAtKm(routePoints, km);
-
-    setBusy(true);
-    setError(null);
-    try {
-      await onAddCustomSpot({
-        name: cleanName,
-        distanceKm: km,
-        latitude: coord.lat,
-        longitude: coord.lng,
-        crowdNote: customCrowdNote.trim(),
-        transitTip: customTransitTip.trim(),
-      });
-      onClose();
-    } catch (err) {
-      setError((err as Error)?.message || 'Could not add viewing spot.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleSubmitBreak = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -384,13 +352,14 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
           </button>
         </div>
 
-        {/* 3-Tab Switcher */}
-        <div className="mt-4 grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--background)] p-1">
+        {/* 4-Tab Switcher */}
+        <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--background)] p-1 sm:grid-cols-4">
           {(
             [
               { id: 'suggested', label: 'Suggested', icon: Compass },
-              { id: 'custom', label: 'Custom Pin', icon: MapPin },
-              { id: 'break', label: 'Food / Break', icon: Coffee },
+              { id: 'custom', label: 'Pin / Addr', icon: MapPin },
+              { id: 'bulk', label: 'Bulk Paste', icon: ListChecks },
+              { id: 'break', label: 'Break', icon: Coffee },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -516,94 +485,38 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
           </div>
         ) : null}
 
-        {/* Tab 2: Custom Course Pin */}
+        {/* Tab 2: Pin or Street Address (Cheer & Parking) */}
         {activeTab === 'custom' ? (
-          <form onSubmit={handleSubmitCustom} className="mt-4 space-y-3.5">
-            {pinnedPoint ? (
-              <p className="rounded-xl bg-[var(--secondary-container)] px-3 py-2 text-xs font-medium text-[var(--on-secondary-container)]">
-                Pinned on course at {formatDistance(pinnedPoint.km, plan.useMiles)}
-              </p>
-            ) : null}
+          <PinOrAddressTabContent
+            plan={plan}
+            routePoints={routePoints}
+            schedule={schedule}
+            pinnedPoint={pinnedPoint}
+            initialSpotType={initialSpotType}
+            onCancel={onClose}
+            onAddByCourseMile={async (spot) => {
+              await onAddCustomSpot(spot);
+              onClose();
+            }}
+            onAddByAddress={async (spot) => {
+              await onAddAddressSpot(spot);
+              onClose();
+            }}
+          />
+        ) : null}
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
-                Spot Name
-              </label>
-              <input
-                type="text"
-                value={customName}
-                maxLength={80}
-                onChange={(e) => setCustomName(e.target.value)}
-                placeholder="e.g. Corner of 1st Ave & 72nd"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-sm text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
-                Course Marker ({plan.useMiles ? 'Miles' : 'Kilometers'})
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                value={customDistInput}
-                onChange={(e) => setCustomDistInput(e.target.value)}
-                className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-sm font-semibold text-[var(--foreground)]"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
-                Curb / Sightline Note (optional)
-              </label>
-              <input
-                type="text"
-                value={customCrowdNote}
-                maxLength={200}
-                onChange={(e) => setCustomCrowdNote(e.target.value)}
-                placeholder="e.g. Stand on the sunny north curb by the coffee shop"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-sm text-[var(--foreground)]"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
-                Transit / Parking Tip (optional)
-              </label>
-              <input
-                type="text"
-                value={customTransitTip}
-                maxLength={200}
-                onChange={(e) => setCustomTransitTip(e.target.value)}
-                placeholder="e.g. Green Line to Kenmore, 3 min walk"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-sm text-[var(--foreground)]"
-              />
-            </div>
-
-            {error ? (
-              <p className="rounded-xl bg-[var(--destructive-container)] px-3 py-2 text-xs text-[var(--on-destructive-container)]">
-                {error}
-              </p>
-            ) : null}
-
-            <div className="flex gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={onClose}
-                className="min-h-[46px] flex-1 rounded-2xl border border-[var(--border)] px-4 text-sm font-semibold text-[var(--muted)]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="min-h-[46px] flex-1 rounded-2xl bg-[var(--primary)] px-4 text-sm font-semibold text-white hover:bg-[var(--primary-dark)] disabled:opacity-50"
-              >
-                {busy ? 'Adding…' : 'Add Spot'}
-              </button>
-            </div>
-          </form>
+        {/* Tab 3: Bulk Paste Street Addresses */}
+        {activeTab === 'bulk' ? (
+          <BulkAddressImportTabContent
+            plan={plan}
+            routePoints={routePoints}
+            existingNonBreakCount={schedule.filter((s) => !s.isBreakStop).length}
+            onCancel={onClose}
+            onImportStops={async (items, replaceExisting) => {
+              await onImportBulkStops(items, replaceExisting);
+              onClose();
+            }}
+          />
         ) : null}
 
         {/* Tab 3: Food / Coffee / Regroup / Rest Break Stop */}

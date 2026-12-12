@@ -135,6 +135,29 @@ object SpottingAlertsManager {
                 return@forEachIndexed
             }
 
+            if (item.isParkingStop) {
+                val leaveForParkingEpoch = item.recommendedLeavePrevEpochMillis
+                val parkBy = item.parkByEpochMillis
+                if (leaveForParkingEpoch != null) {
+                    val leaveTrigger = leaveForParkingEpoch - LEAVE_LEAD_MILLIS
+                    if (leaveTrigger > nowMillis + 15_000L) {
+                        val code = makeRequestCode(plan.id, item.spot.id, typeOffset = 1)
+                        val title = "Head to parking: ${item.spot.name}"
+                        val parkPart = parkBy?.let { "Park by ${RaceFormatters.formatClockTime(it)}" } ?: "Allow time to park"
+                        val walkMins = item.parkingWalkMinutes ?: 0
+                        val walkPart = if (walkMins > 0 && item.nextAttendedCheerSpotName != null) {
+                            " (~${walkMins}m walk to ${item.nextAttendedCheerSpotName})."
+                        } else {
+                            "."
+                        }
+                        scheduleAlarm(context, alarmManager, code, leaveTrigger, title, "$parkPart$walkPart")
+                        scheduledCodes.add(code.toString())
+                        earliestTrigger = minOfNullable(earliestTrigger, leaveTrigger)
+                    }
+                }
+                return@forEachIndexed
+            }
+
             if (item.passedByRunner) return@forEachIndexed
             val distLabel = RaceFormatters.formatDistance(item.spot.distanceKm, plan.useMiles)
             val etaClock = RaceFormatters.formatClockTime(item.runnerEtaEpochMillis)

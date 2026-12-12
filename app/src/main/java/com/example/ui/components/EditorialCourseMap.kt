@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -81,6 +83,8 @@ import com.example.domain.FeasibilityRating
 import com.example.domain.RoutePoint
 import com.example.domain.ViewingSpot
 import com.example.ui.theme.MilepostTextStyles
+import com.example.ui.theme.ParkingBlueDark
+import com.example.ui.theme.ParkingBlueLight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -98,7 +102,8 @@ data class MapSpotPin(
     val feasibility: FeasibilityRating = FeasibilityRating.COMFORTABLE,
     val passed: Boolean = false,
     val isSkipped: Boolean = false,
-    val isBreakStop: Boolean = false
+    val isBreakStop: Boolean = false,
+    val isParkingStop: Boolean = false
 )
 
 private class MapHitTestCache {
@@ -191,6 +196,8 @@ fun EditorialCourseMap(
     val crimsonColor = colorScheme.error
     val inkColor = colorScheme.onSurface
     val cardBg = colorScheme.surface
+    val parkingColor = if (colorScheme.surface.luminance() < 0.3f) ParkingBlueDark else ParkingBlueLight
+    val hasParkingPins = remember(spots) { spots.any { it.isParkingStop } }
 
     val roadPalette = remember(colorScheme) {
         RoadMapPalette(
@@ -468,6 +475,7 @@ fun EditorialCourseMap(
                                     val currPos = attendedPinPositions[i].second
                                     val currPin = attendedPinPositions[i].first
                                     val arcColor = when {
+                                        currPin.isParkingStop -> parkingColor
                                         currPin.isBreakStop -> ochreColor
                                         currPin.feasibility == FeasibilityRating.COMFORTABLE -> transferColor
                                         currPin.feasibility == FeasibilityRating.TIGHT -> ochreColor
@@ -524,19 +532,72 @@ fun EditorialCourseMap(
                                     )
                                 }
 
-                                // Numbered viewing spot medallions (dimmed hollow for skipped, warm ochre for breaks)
+                                // Numbered viewing spot medallions, amber breaks, and blue rounded-square parking shields
                                 val textHalfOffset = (pinNumberPaint.descent() + pinNumberPaint.ascent()) / 2f
                                 for ((pin, pos) in pinPositions) {
                                     val isSelected = pin.id == currentSelectedId
                                     val outerRadius = if (isSelected) 24f else 19f
                                     if (isSelected) {
+                                        val haloColor = when {
+                                            pin.isParkingStop -> parkingColor
+                                            pin.isBreakStop -> ochreColor
+                                            else -> routeColor
+                                        }
                                         drawCircle(
-                                            color = (if (pin.isBreakStop) ochreColor else routeColor).copy(alpha = 0.22f),
+                                            color = haloColor.copy(alpha = 0.22f),
                                             radius = 34f,
                                             center = pos
                                         )
                                     }
-                                    if (pin.isSkipped) {
+                                    if (pin.isParkingStop) {
+                                        val half = outerRadius
+                                        val topLeft = Offset(pos.x - half, pos.y - half)
+                                        val boxSize = Size(half * 2f, half * 2f)
+                                        val corner = CornerRadius(10f, 10f)
+                                        if (pin.isSkipped) {
+                                            drawRoundRect(
+                                                color = cardBg.copy(alpha = 0.86f),
+                                                topLeft = topLeft,
+                                                size = boxSize,
+                                                cornerRadius = corner
+                                            )
+                                            drawRoundRect(
+                                                color = parkingColor.copy(alpha = 0.45f),
+                                                topLeft = topLeft,
+                                                size = boxSize,
+                                                cornerRadius = corner,
+                                                style = Stroke(width = 3f)
+                                            )
+                                            pinNumberPaint.color = parkingColor.copy(alpha = 0.55f).toArgb()
+                                            drawContext.canvas.nativeCanvas.drawText(
+                                                "P",
+                                                pos.x,
+                                                pos.y - textHalfOffset,
+                                                pinNumberPaint
+                                            )
+                                            pinNumberPaint.color = cardBg.toArgb()
+                                        } else {
+                                            val haloHalf = half + 3.5f
+                                            drawRoundRect(
+                                                color = cardBg,
+                                                topLeft = Offset(pos.x - haloHalf, pos.y - haloHalf),
+                                                size = Size(haloHalf * 2f, haloHalf * 2f),
+                                                cornerRadius = CornerRadius(12f, 12f)
+                                            )
+                                            drawRoundRect(
+                                                color = if (isSelected) routeColor else parkingColor,
+                                                topLeft = topLeft,
+                                                size = boxSize,
+                                                cornerRadius = corner
+                                            )
+                                            drawContext.canvas.nativeCanvas.drawText(
+                                                "P",
+                                                pos.x,
+                                                pos.y - textHalfOffset,
+                                                pinNumberPaint
+                                            )
+                                        }
+                                    } else if (pin.isSkipped) {
                                         drawCircle(color = cardBg.copy(alpha = 0.82f), radius = outerRadius, center = pos)
                                         drawCircle(
                                             color = inkColor.copy(alpha = 0.35f),
@@ -607,6 +668,9 @@ fun EditorialCourseMap(
                 ) {
                     LegendDot(color = routeColor, label = stringResource(R.string.map_legend_course))
                     LegendDot(color = pineColor, label = stringResource(R.string.map_legend_spots))
+                    if (hasParkingPins) {
+                        LegendDot(color = parkingColor, label = "Parking")
+                    }
                     if (runnerPosition != null) {
                         LegendDot(color = ochreColor, label = stringResource(R.string.map_legend_runner))
                     }

@@ -72,14 +72,20 @@ export function formatDistanceValue(km: number, useMiles: boolean): string {
   return `${km.toFixed(1)} km`;
 }
 
-export function buildMapsNavigationUrl(lat: number, lng: number, spotName: string): string {
+export function buildMapsNavigationUrl(
+  lat: number,
+  lng: number,
+  spotName: string,
+  mode: 'transit' | 'driving' | 'walking' = 'transit',
+): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isApple = /iPhone|iPad|iPod|Macintosh/i.test(ua);
   const encodedName = encodeURIComponent(spotName);
   if (isApple) {
-    return `https://maps.apple.com/?daddr=${lat},${lng}&q=${encodedName}&dirflg=r`;
+    const dirflg = mode === 'driving' ? 'd' : mode === 'walking' ? 'w' : 'r';
+    return `https://maps.apple.com/?daddr=${lat},${lng}&q=${encodedName}&dirflg=${dirflg}`;
   }
-  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=transit`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=${mode}`;
 }
 
 export function buildShareableItineraryText(
@@ -102,6 +108,33 @@ export function buildShareableItineraryText(
   lines.push('Race-Day Itinerary:');
   schedule.forEach((item, idx) => {
     const skippedTag = item.isSkippedByMe ? ' [Skipped by me]' : '';
+    if (item.isParkingStop) {
+      const parkByText = item.parkByEpochMillis
+        ? `Park by ${formatClockTime(item.parkByEpochMillis)}`
+        : 'Parking Stop';
+      const walkPart =
+        item.parkingWalkMinutes !== null
+          ? ` · ${item.parkingWalkMinutes}m walk${item.nextAttendedCheerSpotName ? ` to ${item.nextAttendedCheerSpotName}` : ''}`
+          : '';
+      lines.push(`${idx + 1}. [Parking] ${item.spot.name} — ${parkByText}${walkPart}${skippedTag}`);
+      if ((item.spot.address ?? '').trim()) {
+        lines.push(`   Address: ${(item.spot.address ?? '').trim()}`);
+      }
+      if (
+        !item.isSkippedByMe &&
+        item.previousAttendedSpotName !== null &&
+        item.recommendedLeavePrevEpochMillis !== null
+      ) {
+        lines.push(
+          `   Leave ${item.previousAttendedSpotName} by ${formatClockTime(item.recommendedLeavePrevEpochMillis)} (${FEASIBILITY_LABELS[item.feasibility]})`,
+        );
+      }
+      if (item.spot.crowdNote.trim()) {
+        lines.push(`   Note: ${item.spot.crowdNote.trim()}`);
+      }
+      return;
+    }
+
     if (item.isBreakStop) {
       const catLabel = item.spot.breakCategory
         ? BREAK_CATEGORIES[item.spot.breakCategory].shortLabel
@@ -124,8 +157,15 @@ export function buildShareableItineraryText(
     lines.push(
       `${idx + 1}. ${item.spot.name} (${formatDistance(item.spot.distanceKm, plan.useMiles)}) — ETA ${formatClockTime(item.runnerEtaEpochMillis)}${skippedTag}`,
     );
+    if ((item.spot.address ?? '').trim()) {
+      lines.push(`   Address: ${(item.spot.address ?? '').trim()}`);
+    }
     if (!item.isSkippedByMe && item.recommendedLeavePrevEpochMillis !== null) {
-      const verb = item.previousAttendedSpotName === null ? 'Arrive by' : 'Leave by';
+      const verb = item.inboundFromParking
+        ? 'Walk from parking by'
+        : item.previousAttendedSpotName === null
+          ? 'Arrive by'
+          : 'Leave by';
       const transferPart =
         item.previousAttendedSpotName !== null && item.estimatedTransferMinutes > 0
           ? ` (${item.baseTransitMinutes}m move + ${item.congestionDelayMinutes}m crowd · ${FEASIBILITY_LABELS[item.feasibility]})`

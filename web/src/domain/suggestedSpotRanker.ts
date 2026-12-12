@@ -8,7 +8,7 @@ import {
   TrafficLevel,
   TravelMode,
   ViewingSpot,
-  isBreakStop,
+  isCheerStop,
 } from './models';
 import { formatDistance } from './formatters';
 import { estimateTransfer, interpolatePointAtKm } from './paceEngine';
@@ -90,7 +90,7 @@ export function rankSuggestions(args: {
     latestSplit = null,
   } = args;
 
-  const existingCheerSpots = existingSpots.filter((s) => !isBreakStop(s));
+  const existingCheerSpots = existingSpots.filter((s) => isCheerStop(s));
   const attendedCheerSpots = existingCheerSpots
     .filter((s) => !s.id.trim() || !skippedSpotIds.has(s.id))
     .sort((a, b) => a.distanceKm - b.distanceKm);

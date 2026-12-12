@@ -22,6 +22,9 @@
   --destructive: #B3261E;
   --destructive-container: #F9DEDC;
   --on-destructive-container: #410E0B;
+  --parking: #2B5B84;
+  --parking-container: #DCE9F5;
+  --on-parking-container: #0F2B44;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -47,6 +50,9 @@
     --destructive: #F2B8B5;
     --destructive-container: #601410;
     --on-destructive-container: #F9DEDC;
+    --parking: #7EB4E2;
+    --parking-container: #183652;
+    --on-parking-container: #CBE3F9;
   }
 }
 

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.Park
@@ -49,10 +50,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -75,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.BulkAddressPreviewItem
 import com.example.data.NearbyBreakPlacesRepository
 import com.example.data.NearbyPlacesState
 import com.example.domain.BreakCategory
@@ -86,6 +88,7 @@ import com.example.domain.RaceFormatters
 import com.example.domain.ResolvedBreakLocation
 import com.example.domain.RoutePoint
 import com.example.domain.SpotDifficulty
+import com.example.domain.SpotType
 import com.example.domain.SuggestedSpotOption
 import com.example.ui.components.EditorialSectionKicker
 import com.example.ui.theme.MilepostTextStyles
@@ -427,14 +430,27 @@ fun CreatePlanSuggestedSpotsSheet(
 @Composable
 fun AddStopHubSheet(
     plan: CheerPlan,
+    routePoints: List<RoutePoint>,
     schedule: List<ComputedSpotSchedule>,
     suggestions: List<SuggestedSpotOption>,
     initialTab: Int = 0,
+    initialSpotType: SpotType = SpotType.CHEER,
     initialDistanceKm: Double? = null,
     initialPinPoint: RoutePoint? = null,
     onDismiss: () -> Unit,
     onAddSuggestedSpot: (CandidateSpot) -> Unit,
     onAddCustomSpot: (name: String, distanceKm: Double, crowdNote: String, transitTip: String) -> Unit,
+    onAddAddressSpot: (
+        name: String,
+        address: String,
+        distanceKm: Double,
+        latitude: Double,
+        longitude: Double,
+        spotType: SpotType,
+        crowdNote: String,
+        transitTip: String
+    ) -> Unit,
+    onImportBulkStops: (items: List<BulkAddressPreviewItem>, replaceExisting: Boolean) -> Unit,
     onAddBreakStop: (
         name: String,
         category: BreakCategory,
@@ -448,22 +464,13 @@ fun AddStopHubSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember(initialTab, initialDistanceKm) {
-        mutableIntStateOf(if (initialDistanceKm != null) 1 else initialTab.coerceIn(0, 2))
+        mutableIntStateOf(if (initialDistanceKm != null) 1 else initialTab.coerceIn(0, 3))
     }
-
-    // Custom Cheer tab state
-    val maxKm = plan.totalDistanceKm.coerceAtLeast(1.0)
-    var customName by remember { mutableStateOf("") }
-    var customDistanceKm by remember(initialDistanceKm) {
-        mutableDoubleStateOf((initialDistanceKm ?: (maxKm * 0.5)).coerceIn(0.5, maxKm))
-    }
-    var customCrowdNote by remember { mutableStateOf("") }
-    var customTransitTip by remember { mutableStateOf("") }
 
     // Break stop tab state
     val coroutineScope = rememberCoroutineScope()
     val cheerSpots = remember(schedule) {
-        schedule.filterNot { it.isBreakStop }.map { it.spot }
+        schedule.filter { it.spot.isCheerStop() }.map { it.spot }
     }
     var breakCategory by remember { mutableStateOf(BreakCategory.COFFEE) }
     var breakName by remember { mutableStateOf("") }
@@ -522,7 +529,7 @@ fun AddStopHubSheet(
     }
 
     LaunchedEffect(selectedTab, referenceSpot?.latitude, referenceSpot?.longitude, nearbyRetryCounter) {
-        if (selectedTab != 2) return@LaunchedEffect
+        if (selectedTab != 3) return@LaunchedEffect
         val anchor = referenceSpot
         if (anchor == null) {
             nearbyPlacesState = NearbyPlacesState.Idle
@@ -572,8 +579,9 @@ fun AddStopHubSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            TabRow(
+            ScrollableTabRow(
                 selectedTabIndex = selectedTab,
+                edgePadding = 12.dp,
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 Tab(
@@ -586,14 +594,21 @@ fun AddStopHubSheet(
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Custom Pin", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("Pin / Address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     icon = { Icon(Icons.Filled.AddLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     modifier = Modifier.testTag("add_stop_tab_custom")
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("Food / Break", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("Bulk Paste", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    icon = { Icon(Icons.Filled.FormatListNumbered, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.testTag("add_stop_tab_bulk")
+                )
+                Tab(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    text = { Text("Break", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     icon = { Icon(Icons.Filled.LocalCafe, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     modifier = Modifier.testTag("add_stop_tab_break")
                 )
@@ -625,65 +640,27 @@ fun AddStopHubSheet(
                     }
 
                     1 -> {
-                        OutlinedTextField(
-                            value = customName,
-                            onValueChange = { customName = it.take(75) },
-                            label = { Text("Spot Name / Intersection") },
-                            placeholder = { Text("e.g. Mile 18 Shady Corner") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("custom_spot_name_input")
+                        AddPinOrAddressTabContent(
+                            plan = plan,
+                            routePoints = routePoints,
+                            schedule = schedule,
+                            initialSpotType = initialSpotType,
+                            initialDistanceKm = initialDistanceKm,
+                            onAddByCourseMile = onAddCustomSpot,
+                            onAddByAddress = onAddAddressSpot
                         )
-
-                        Column {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Position Along Course", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = RaceFormatters.formatDistanceValue(customDistanceKm, plan.useMiles),
-                                    style = MilepostTextStyles.TelemetryMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Slider(
-                                value = customDistanceKm.toFloat(),
-                                onValueChange = { customDistanceKm = it.toDouble() },
-                                valueRange = 0.5f..maxKm.toFloat()
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = customCrowdNote,
-                            onValueChange = { customCrowdNote = it.take(180) },
-                            label = { Text("Side of Road / Landmark Note") },
-                            placeholder = { Text("e.g. Right side in front of library steps") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        OutlinedTextField(
-                            value = customTransitTip,
-                            onValueChange = { customTransitTip = it.take(180) },
-                            label = { Text("Transit / Walking Tip") },
-                            placeholder = { Text("e.g. Exit south stairs at Main St Station") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Button(
-                            onClick = { onAddCustomSpot(customName, customDistanceKm, customCrowdNote, customTransitTip) },
-                            enabled = customName.trim().isNotEmpty(),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("confirm_add_spot_button")
-                        ) {
-                            Text("Add Viewing Spot")
-                        }
                     }
 
                     2 -> {
+                        BulkAddressImportTabContent(
+                            plan = plan,
+                            routePoints = routePoints,
+                            existingNonBreakCount = schedule.count { !it.isBreakStop },
+                            onImportStops = onImportBulkStops
+                        )
+                    }
+
+                    3 -> {
                         Text("Category", style = MaterialTheme.typography.titleSmall)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             BreakCategory.entries.chunked(2).forEach { pair ->

@@ -124,6 +124,7 @@ function mapSpot(id: string, data: DocumentData): ViewingSpot {
       typeof data.plannedStartEpochMillis === 'number' && Number.isFinite(data.plannedStartEpochMillis)
         ? Math.max(0, Math.trunc(data.plannedStartEpochMillis))
         : 0,
+    address: typeof data.address === 'string' ? data.address : '',
     createdAtMillis: toMillis(data.createdAt),
     updatedAtMillis: toMillis(data.updatedAt),
   };
@@ -169,9 +170,12 @@ function spotCreatePayload(
   orderIndex: number,
 ): Record<string, unknown> {
   const isBreak = spot.spotType === 'BREAK';
+  const isParking = spot.spotType === 'PARKING';
   const payload: Record<string, unknown> = {
     orderIndex: clamp(Math.trunc(orderIndex), 0, 50),
-    name: spot.name.trim().slice(0, 80) || (isBreak ? 'Break Stop' : 'Viewing Spot'),
+    name:
+      spot.name.trim().slice(0, 80) ||
+      (isBreak ? 'Break Stop' : isParking ? 'Parking Pin' : 'Viewing Spot'),
     distanceKm: clamp(spot.distanceKm, 0, 100),
     latitude: clamp(spot.latitude, -90, 90),
     longitude: clamp(spot.longitude, -180, 180),
@@ -180,10 +184,11 @@ function spotCreatePayload(
     locked: Boolean(spot.locked),
     transitMinutes: clamp(Math.trunc(spot.transitMinutes), 0, 180),
     congestionMinutes: clamp(Math.trunc(spot.congestionMinutes), 0, 120),
-    spotType: isBreak ? 'BREAK' : 'CHEER',
+    spotType: isBreak ? 'BREAK' : isParking ? 'PARKING' : 'CHEER',
     breakCategory: isBreak ? (spot.breakCategory ?? 'COFFEE') : '',
     plannedStayMinutes: isBreak ? clamp(Math.trunc(spot.plannedStayMinutes || 25), 5, 240) : 0,
     plannedStartEpochMillis: isBreak ? Math.max(0, Math.trunc(spot.plannedStartEpochMillis || 0)) : 0,
+    address: (spot.address ?? '').trim().slice(0, 160),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -460,9 +465,29 @@ export class MilepostRepository {
         batch.delete(doc(this.db, 'cheerPlans', planId, 'spots', oldId));
       }
     }
-    newSpots.slice(0, 15).forEach((spot, idx) => {
+    newSpots.slice(0, 25).forEach((spot, idx) => {
       const ref = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
       batch.set(ref, spotCreatePayload(spot, idx));
+    });
+    await batch.commit();
+  }
+
+  async addSpotsBatch(
+    planId: string,
+    newSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[],
+    replaceSpotIds: string[] = [],
+  ): Promise<void> {
+    this.requireUser();
+    if (newSpots.length === 0) return;
+    const batch = writeBatch(this.db);
+    for (const oldId of replaceSpotIds) {
+      if (oldId.trim()) {
+        batch.delete(doc(this.db, 'cheerPlans', planId, 'spots', oldId));
+      }
+    }
+    newSpots.slice(0, 25).forEach((spot, idx) => {
+      const ref = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
+      batch.set(ref, spotCreatePayload(spot, spot.orderIndex ?? idx));
     });
     await batch.commit();
   }
@@ -508,6 +533,7 @@ export class MilepostRepository {
       breakCategory: args.category,
       plannedStayMinutes: clamp(Math.trunc(args.plannedStayMinutes), 5, 240),
       plannedStartEpochMillis: Math.max(0, Math.trunc(args.plannedStartEpochMillis)),
+      address: '',
     });
   }
 

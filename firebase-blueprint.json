@@ -185,8 +185,12 @@
         },
         "spotType": {
           "type": "string",
-          "enum": ["CHEER", "BREAK"],
-          "description": "Optional stop type distinguishing runner viewing stations (CHEER) from food/entertainment/regroup breaks (BREAK). Defaults to CHEER when absent."
+          "enum": ["CHEER", "BREAK", "PARKING"],
+          "description": "Optional stop type distinguishing runner viewing stations (CHEER), food/entertainment/regroup breaks (BREAK), and parking pins (PARKING). Defaults to CHEER when absent."
+        },
+        "address": {
+          "type": "string",
+          "description": "Optional street address or geocoded location label (<= 160 chars) for address-added cheer or parking stops."
         },
         "breakCategory": {
           "type": "string",

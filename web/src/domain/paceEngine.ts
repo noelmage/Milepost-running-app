@@ -16,8 +16,10 @@ import {
   ViewingSpot,
   emptyCrewCoverage,
   isBreakStop,
+  isCheerStop,
   isCrewCheckedInAt,
   isCrewSkipping,
+  isParkingStop,
   observationEpochMillis,
 } from './models';
 
@@ -106,6 +108,7 @@ export function optimizeSpots(
         transitMinutes: 0,
         congestionMinutes: 0,
         spotType: 'CHEER',
+        address: '',
         breakCategory: null,
         plannedStayMinutes: 0,
         plannedStartEpochMillis: 0,
@@ -196,6 +199,7 @@ export function optimizeSpots(
       transitMinutes: transfer?.baseTransitMinutes ?? 0,
       congestionMinutes: transfer?.congestionDelayMinutes ?? 0,
       spotType: 'CHEER',
+      address: '',
       breakCategory: null,
       plannedStayMinutes: 0,
       plannedStartEpochMillis: 0,
@@ -321,10 +325,12 @@ export function computeSchedule(
   let prevAttendedSpot: ViewingSpot | null = null;
   let prevAttendedDepartureEpoch: number | null = null;
   let prevAttendedCheerElapsedSec: number | null = null;
+  let prevParkingHadPriorStop = false;
   let attendedIndex = 0;
 
   return sortedSpots.map((spot, idx) => {
     const isBreak = isBreakStop(spot);
+    const isParking = isParkingStop(spot);
     const isSkipped = spot.id.trim().length > 0 && skippedSpotIds.has(spot.id);
     const coverage = coverageFor(spot.id);
 
@@ -349,6 +355,11 @@ export function computeSchedule(
         distanceFromPrevKm: null,
         isSkippedByMe: true,
         isBreakStop: isBreak,
+        isParkingStop: isParking,
+        parkByEpochMillis: null,
+        parkingWalkMinutes: null,
+        parkingWalkDistanceKm: null,
+        inboundFromParking: false,
         breakArriveEpochMillis: null,
         breakAvailableMinutes: null,
         breakExceedsWindow: false,
@@ -358,7 +369,7 @@ export function computeSchedule(
       };
     }
 
-    if (isBreak) {
+    if (isParking) {
       const priorSpot = prevAttendedSpot;
       const transferIn =
         priorSpot === null
@@ -372,15 +383,120 @@ export function computeSchedule(
               plan.trafficLevel,
             );
 
+      const nextAttendedCheer =
+        sortedSpots
+          .slice(idx + 1)
+          .find((s) => isCheerStop(s) && (!s.id.trim() || !skippedSpotIds.has(s.id))) ?? null;
+
+      const walkToCheer = nextAttendedCheer
+        ? estimateTransfer(
+            spot.latitude,
+            spot.longitude,
+            nextAttendedCheer.latitude,
+            nextAttendedCheer.longitude,
+            'WALK',
+            plan.trafficLevel,
+          )
+        : null;
+
+      const targetAnchorEta = nextAttendedCheer
+        ? cheerEtaEpoch(nextAttendedCheer.distanceKm)
+        : cheerEtaEpoch(spot.distanceKm);
+
+      const walkMins = walkToCheer?.totalMinutes ?? 0;
+      const parkByEpoch = targetAnchorEta - (walkMins + plan.arrivalBufferMinutes) * 60_000;
+      const leavePrevEpoch =
+        transferIn !== null ? parkByEpoch - transferIn.totalMinutes * 60_000 : parkByEpoch;
+
+      let marginMins: number;
+      if (priorSpot === null || transferIn === null) {
+        marginMins = plan.arrivalBufferMinutes + 10;
+      } else {
+        const departPrev = prevAttendedDepartureEpoch ?? plan.waveStartEpochMillis;
+        const gapToParkByMins = roundToInt((parkByEpoch - departPrev) / 60_000.0);
+        marginMins = gapToParkByMins - transferIn.totalMinutes + plan.arrivalBufferMinutes;
+      }
+
+      let rating: FeasibilityRating;
+      if (priorSpot === null || marginMins >= plan.arrivalBufferMinutes) {
+        rating = 'COMFORTABLE';
+      } else if (marginMins >= 4) {
+        rating = 'TIGHT';
+      } else {
+        rating = 'AT_RISK';
+      }
+
+      const parkElapsedSec = elapsedAt(plan, parkByEpoch);
+      const passed = effectiveElapsedSeconds > elapsedAt(plan, targetAnchorEta) + 120;
+
+      const arrivedAtParkingEpoch =
+        priorSpot !== null && transferIn !== null
+          ? (prevAttendedDepartureEpoch ?? plan.waveStartEpochMillis) +
+            transferIn.totalMinutes * 60_000
+          : parkByEpoch;
+
+      prevParkingHadPriorStop = priorSpot !== null;
+      prevAttendedSpot = spot;
+      prevAttendedDepartureEpoch = arrivedAtParkingEpoch;
+      attendedIndex++;
+
+      return {
+        spot,
+        runnerEtaEpochMillis: targetAnchorEta,
+        runnerElapsedSeconds: parkElapsedSec,
+        recommendedLeavePrevEpochMillis: leavePrevEpoch,
+        estimatedTransferMinutes: transferIn?.totalMinutes ?? 0,
+        baseTransitMinutes: transferIn?.baseTransitMinutes ?? 0,
+        congestionDelayMinutes: transferIn?.congestionDelayMinutes ?? 0,
+        marginMinutes: marginMins,
+        feasibility: rating,
+        passedByRunner: passed,
+        distanceFromPrevKm: transferIn?.groundDistanceKm ?? null,
+        isSkippedByMe: false,
+        isBreakStop: false,
+        isParkingStop: true,
+        parkByEpochMillis: parkByEpoch,
+        parkingWalkMinutes: walkToCheer?.totalMinutes ?? null,
+        parkingWalkDistanceKm: walkToCheer?.groundDistanceKm ?? null,
+        inboundFromParking: false,
+        breakArriveEpochMillis: null,
+        breakAvailableMinutes: null,
+        breakExceedsWindow: false,
+        previousAttendedSpotName: priorSpot?.name ?? null,
+        nextAttendedCheerSpotName: nextAttendedCheer?.name ?? null,
+        crewCoverage: coverage,
+      };
+    }
+
+    if (isBreak) {
+      const priorSpot = prevAttendedSpot;
+      const inboundMode: TravelMode =
+        priorSpot !== null && isParkingStop(priorSpot) ? 'WALK' : plan.travelMode;
+      const transferIn =
+        priorSpot === null
+          ? null
+          : estimateTransfer(
+              priorSpot.latitude,
+              priorSpot.longitude,
+              spot.latitude,
+              spot.longitude,
+              inboundMode,
+              plan.trafficLevel,
+            );
+
       const departPrevEpoch = prevAttendedDepartureEpoch ?? plan.waveStartEpochMillis;
       const autoArriveEpoch = departPrevEpoch + (transferIn?.totalMinutes ?? 0) * 60_000;
       const arriveBreakEpoch =
         spot.plannedStartEpochMillis > 0 ? spot.plannedStartEpochMillis : autoArriveEpoch;
 
-      const nextAttendedCheer =
+      const nextAttendedNonBreak =
         sortedSpots
           .slice(idx + 1)
           .find((s) => !isBreakStop(s) && (!s.id.trim() || !skippedSpotIds.has(s.id))) ?? null;
+      const nextAttendedCheer =
+        sortedSpots
+          .slice(idx + 1)
+          .find((s) => isCheerStop(s) && (!s.id.trim() || !skippedSpotIds.has(s.id))) ?? null;
 
       const plannedStay = Math.max(5, spot.plannedStayMinutes);
       let leaveBreakByEpoch: number | null;
@@ -391,16 +507,36 @@ export function computeSchedule(
 
       if (nextAttendedCheer !== null) {
         const nextEta = cheerEtaEpoch(nextAttendedCheer.distanceKm);
-        const transferOut = estimateTransfer(
-          spot.latitude,
-          spot.longitude,
-          nextAttendedCheer.latitude,
-          nextAttendedCheer.longitude,
-          plan.travelMode,
-          plan.trafficLevel,
-        );
-        const leaveEpoch =
-          nextEta - (transferOut.totalMinutes + plan.arrivalBufferMinutes) * 60_000;
+        let totalOutMins: number;
+        if (nextAttendedNonBreak !== null && isParkingStop(nextAttendedNonBreak)) {
+          const toParking = estimateTransfer(
+            spot.latitude,
+            spot.longitude,
+            nextAttendedNonBreak.latitude,
+            nextAttendedNonBreak.longitude,
+            plan.travelMode,
+            plan.trafficLevel,
+          );
+          const walkFromParking = estimateTransfer(
+            nextAttendedNonBreak.latitude,
+            nextAttendedNonBreak.longitude,
+            nextAttendedCheer.latitude,
+            nextAttendedCheer.longitude,
+            'WALK',
+            plan.trafficLevel,
+          );
+          totalOutMins = toParking.totalMinutes + walkFromParking.totalMinutes;
+        } else {
+          totalOutMins = estimateTransfer(
+            spot.latitude,
+            spot.longitude,
+            nextAttendedCheer.latitude,
+            nextAttendedCheer.longitude,
+            plan.travelMode,
+            plan.trafficLevel,
+          ).totalMinutes;
+        }
+        const leaveEpoch = nextEta - (totalOutMins + plan.arrivalBufferMinutes) * 60_000;
         const avail = Math.trunc((leaveEpoch - arriveBreakEpoch) / 60_000);
         leaveBreakByEpoch = leaveEpoch;
         availableMinutes = avail;
@@ -447,6 +583,11 @@ export function computeSchedule(
         distanceFromPrevKm: transferIn?.groundDistanceKm ?? null,
         isSkippedByMe: false,
         isBreakStop: true,
+        isParkingStop: false,
+        parkByEpochMillis: null,
+        parkingWalkMinutes: null,
+        parkingWalkDistanceKm: null,
+        inboundFromParking: priorSpot !== null && isParkingStop(priorSpot),
         breakArriveEpochMillis: arriveBreakEpoch,
         breakAvailableMinutes: availableMinutes,
         breakExceedsWindow: exceedsWindow,
@@ -461,6 +602,7 @@ export function computeSchedule(
     const runnerElapsedSec = elapsedAt(plan, etaEpoch);
 
     const priorSpot = prevAttendedSpot;
+    const fromParking = priorSpot !== null && isParkingStop(priorSpot);
     const transfer =
       attendedIndex === 0 || priorSpot === null
         ? null
@@ -469,14 +611,16 @@ export function computeSchedule(
             priorSpot.longitude,
             spot.latitude,
             spot.longitude,
-            plan.travelMode,
+            fromParking ? 'WALK' : plan.travelMode,
             plan.trafficLevel,
           );
 
     let marginMinutes: number;
     if (transfer === null) {
       marginMinutes = plan.arrivalBufferMinutes + 10;
-    } else if (priorSpot !== null && !isBreakStop(priorSpot) && prevAttendedCheerElapsedSec !== null) {
+    } else if (fromParking && !prevParkingHadPriorStop) {
+      marginMinutes = plan.arrivalBufferMinutes + 10;
+    } else if (priorSpot !== null && isCheerStop(priorSpot) && prevAttendedCheerElapsedSec !== null) {
       const gapMinutes = roundToInt((runnerElapsedSec - prevAttendedCheerElapsedSec) / 60.0);
       marginMinutes = gapMinutes - transfer.totalMinutes;
     } else {
@@ -491,7 +635,11 @@ export function computeSchedule(
         : etaEpoch - plan.arrivalBufferMinutes * 60_000;
 
     let feasibility: FeasibilityRating;
-    if (attendedIndex === 0 || marginMinutes >= plan.arrivalBufferMinutes) {
+    if (
+      attendedIndex === 0 ||
+      (fromParking && !prevParkingHadPriorStop) ||
+      marginMinutes >= plan.arrivalBufferMinutes
+    ) {
       feasibility = 'COMFORTABLE';
     } else if (marginMinutes >= 4) {
       feasibility = 'TIGHT';
@@ -504,6 +652,7 @@ export function computeSchedule(
     prevAttendedCheerElapsedSec = runnerElapsedSec;
     prevAttendedDepartureEpoch = etaEpoch;
     prevAttendedSpot = spot;
+    prevParkingHadPriorStop = false;
     attendedIndex++;
 
     return {
@@ -520,6 +669,11 @@ export function computeSchedule(
       distanceFromPrevKm: transfer?.groundDistanceKm ?? null,
       isSkippedByMe: false,
       isBreakStop: false,
+      isParkingStop: false,
+      parkByEpochMillis: null,
+      parkingWalkMinutes: null,
+      parkingWalkDistanceKm: null,
+      inboundFromParking: fromParking,
       breakArriveEpochMillis: null,
       breakAvailableMinutes: null,
       breakExceedsWindow: false,
@@ -563,7 +717,9 @@ export function computeTelemetry(
 
   const runnerPosition = interpolatePointAtKm(routePoints, estimatedKm);
   const nextSpot =
-    schedule.find((s) => !s.passedByRunner && !s.isSkippedByMe && !s.isBreakStop) ??
+    schedule.find(
+      (s) => !s.passedByRunner && !s.isSkippedByMe && !s.isBreakStop && !s.isParkingStop,
+    ) ??
     schedule.find((s) => !s.passedByRunner && !s.isSkippedByMe) ??
     null;
   const minutesUntilNextSpot =

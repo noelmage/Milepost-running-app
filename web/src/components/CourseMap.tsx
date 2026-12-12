@@ -288,23 +288,27 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       drawAnchor(fnX, fnY, 'F', '#1E1B18');
     }
 
-    // Viewing spot & break stop medallions
+    // Viewing spot, parking pin, & break stop medallions
+    const parkingFill = isDark ? '#7EB4E2' : '#2B5B84';
     let cheerCounter = 0;
     schedule.forEach((item) => {
-      if (!item.isBreakStop) {
+      if (!item.isBreakStop && !item.isParkingStop) {
         cheerCounter += 1;
       }
       const [x, y] = project(item.spot.latitude, item.spot.longitude);
       const isSelected = item.spot.id === selectedSpotId;
       const isSkipped = item.isSkippedByMe;
       const isBreak = item.isBreakStop;
+      const isParking = item.isParkingStop;
       const color = isSkipped
         ? isDark
           ? '#6E655C'
           : '#9A8F82'
         : isBreak
           ? '#C98A2C'
-          : FEASIBILITY_COLORS[item.feasibility];
+          : isParking
+            ? parkingFill
+            : FEASIBILITY_COLORS[item.feasibility];
       const radius = isSelected ? 14 : 11;
 
       ctx.save();
@@ -317,14 +321,16 @@ export const CourseMap: React.FC<CourseMapProps> = ({
         ctx.arc(x, y, radius + 5, 0, Math.PI * 2);
         ctx.fillStyle = isBreak
           ? 'rgba(201,138,44,0.28)'
-          : isDark
-            ? 'rgba(234,124,99,0.28)'
-            : 'rgba(200,75,49,0.22)';
+          : isParking
+            ? 'rgba(43,91,132,0.28)'
+            : isDark
+              ? 'rgba(234,124,99,0.28)'
+              : 'rgba(200,75,49,0.22)';
         ctx.fill();
       }
 
       ctx.beginPath();
-      if (isBreak) {
+      if (isBreak || isParking) {
         ctx.roundRect(x - radius, y - radius, radius * 2, radius * 2, 6);
       } else {
         ctx.arc(x, y, radius, 0, Math.PI * 2);
@@ -339,7 +345,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = isParking && isDark ? '#0F2B44' : '#FFFFFF';
       ctx.font = `700 ${isSelected ? 11 : 10}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -351,7 +357,9 @@ export const CourseMap: React.FC<CourseMapProps> = ({
             : item.spot.breakCategory === 'REGROUP'
               ? 'G'
               : 'R'
-        : String(cheerCounter);
+        : isParking
+          ? 'P'
+          : String(cheerCounter);
       ctx.fillText(glyph, x, y + 0.5);
       ctx.restore();
 
@@ -359,7 +367,11 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       if (isSelected || transform.zoom >= 1.55) {
         const suffix = isBreak
           ? `${item.spot.plannedStayMinutes || 25}m Break`
-          : formatDistance(item.spot.distanceKm, useMiles);
+          : isParking
+            ? (item.parkingWalkMinutes ?? 0) > 0
+              ? `Parking · ${item.parkingWalkMinutes}m walk`
+              : 'Parking'
+            : formatDistance(item.spot.distanceKm, useMiles);
         const text = `${item.spot.name} · ${suffix}${isSkipped ? ' (Skipped)' : ''}`;
         ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
         const metrics = ctx.measureText(text);
@@ -370,9 +382,11 @@ export const CourseMap: React.FC<CourseMapProps> = ({
         ctx.fillStyle = isDark ? 'rgba(36,32,28,0.92)' : 'rgba(255,253,249,0.94)';
         ctx.strokeStyle = isBreak
           ? '#C98A2C'
-          : isDark
-            ? '#4F463D'
-            : '#D5CBB9';
+          : isParking
+            ? parkingFill
+            : isDark
+              ? '#4F463D'
+              : '#D5CBB9';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(px, py, pw, ph, 6);
@@ -666,8 +680,16 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       </div>
 
       {/* Bottom-left instruction pill — kept separate from OSM attribution */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-10 max-w-[64%] rounded-full border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1 text-[11px] font-medium text-[var(--muted)] shadow-sm backdrop-blur-xs">
-        Hold route to pin a spot · Tap pins
+      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex max-w-[66%] items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1 text-[11px] font-medium text-[var(--muted)] shadow-sm backdrop-blur-xs">
+        <span className="truncate">Hold route to pin · Tap markers</span>
+        {schedule.some((s) => s.isParkingStop) ? (
+          <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-[var(--parking)]">
+            <span className="inline-flex h-4 w-4 items-center justify-center rounded-[4px] bg-[var(--parking)] font-mono-num text-[9px] font-bold text-white">
+              P
+            </span>
+            Parking
+          </span>
+        ) : null}
       </div>
 
       {/* Dedicated bottom-right OpenStreetMap attribution pill (never clipped) */}

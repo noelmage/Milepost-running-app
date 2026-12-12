@@ -73,7 +73,7 @@ object SuggestedSpotRanker {
         arrivalBufferMinutes: Int,
         latestSplit: SplitCheckIn? = null
     ): List<SuggestedSpotOption> {
-        val existingCheerSpots = existingSpots.filterNot { it.isBreakStop() }
+        val existingCheerSpots = existingSpots.filter { it.isCheerStop() }
         val attendedCheerSpots = existingCheerSpots
             .filterNot { it.id.isNotBlank() && it.id in skippedSpotIds }
             .sortedBy { it.distanceKm }

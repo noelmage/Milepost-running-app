@@ -46,3 +46,13 @@ val DarkOnOchre = Color(0xFF3D2500)
 val DarkOchreContainer = Color(0xFF5A3905)
 val DarkPaperInk = Color(0xFFF3ECE2)
 val DarkWarmMuted = Color(0xFFC4B9AA)
+
+// Parking Pin Slate-Blue Palette (Light & Dark)
+val ParkingBlueLight = Color(0xFF2B5B84)
+val ParkingBlueContainerLight = Color(0xFFDCEAF6)
+val OnParkingBlueContainerLight = Color(0xFF102A43)
+
+val ParkingBlueDark = Color(0xFF7EB4E2)
+val ParkingBlueContainerDark = Color(0xFF1B3A54)
+val OnParkingBlueContainerDark = Color(0xFFDCEAF6)
+

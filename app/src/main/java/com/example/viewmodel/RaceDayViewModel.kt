@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.BulkAddressPreviewItem
 import com.example.data.MilepostRepository
 import com.example.data.PendingSplit
 import com.example.data.PendingSplitQueue
@@ -318,7 +319,7 @@ class RaceDayViewModel internal constructor(
             )
             val replaceRes = repository.replaceSpots(
                 planId = planId,
-                existingSpotIds = current.schedule.filterNot { it.isBreakStop }.map { it.spot.id },
+                existingSpotIds = current.schedule.filter { it.spot.isCheerStop() }.map { it.spot.id },
                 newSpots = optimized
             )
             _isBusy.value = false
@@ -354,6 +355,151 @@ class RaceDayViewModel internal constructor(
                 onSuccess = { _snackbarMessage.value = "Added ${newSpot.name} to the cheer plan." },
                 onFailure = { _snackbarMessage.value = it.message ?: "Could not add viewing spot." }
             )
+        }
+    }
+
+    fun addAddressSpot(
+        name: String,
+        address: String,
+        distanceKm: Double,
+        latitude: Double,
+        longitude: Double,
+        spotType: SpotType,
+        crowdNote: String,
+        transitTip: String
+    ) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value) return
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val cleanName = name.trim().take(80).ifBlank {
+                    address.substringBefore(",").trim().take(80).ifBlank {
+                        if (spotType == SpotType.PARKING) "Parking Pin" else "Cheer Stop"
+                    }
+                }
+                val defaultTip = if (spotType == SpotType.PARKING) {
+                    "Tap Drive for turn-by-turn directions to this parking spot."
+                } else {
+                    "Tap Maps for live walking or transit directions."
+                }
+                val newSpot = ViewingSpot(
+                    orderIndex = current.schedule.size.coerceIn(0, 50),
+                    name = cleanName,
+                    distanceKm = distanceKm.coerceIn(0.05, current.plan.totalDistanceKm.coerceAtLeast(1.0)),
+                    latitude = latitude.coerceIn(-90.0, 90.0),
+                    longitude = longitude.coerceIn(-180.0, 180.0),
+                    crowdNote = crowdNote.trim().take(200),
+                    transitTip = transitTip.trim().take(200).ifBlank { defaultTip },
+                    locked = true,
+                    transitMinutes = 0,
+                    congestionMinutes = 0,
+                    spotType = spotType.name,
+                    address = address.trim().take(160)
+                )
+                val res = repository.addSpot(planId, newSpot)
+                _snackbarMessage.value = res.fold(
+                    onSuccess = {
+                        if (spotType == SpotType.PARKING) {
+                            "Added $cleanName parking pin to your itinerary."
+                        } else {
+                            "Added $cleanName to your cheer plan."
+                        }
+                    },
+                    onFailure = { it.message ?: "Could not add stop." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun importBulkStops(
+        items: List<BulkAddressPreviewItem>,
+        replaceExistingCheerAndParking: Boolean
+    ) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value) return
+        val ready = items.filter { it.selected && it.isResolved }
+        if (ready.isEmpty()) {
+            _snackbarMessage.value = "Select at least one located stop to import."
+            return
+        }
+
+        val maxKm = current.plan.totalDistanceKm.coerceAtLeast(1.0)
+        val baseOrder = if (replaceExistingCheerAndParking) 0 else current.schedule.size
+        val builtSpots = ready.mapIndexed { idx, item ->
+            val rawKm = (item.snappedDistanceKm ?: 0.5).coerceIn(0.05, maxKm)
+            // If a parking pin immediately precedes a cheer stop in the pasted list,
+            // keep it ordered ahead of that cheer stop even if it snapped slightly past it.
+            val nextCheer = ready.drop(idx + 1).firstOrNull { it.spotType == SpotType.CHEER }
+            val adjustedKm = if (item.spotType == SpotType.PARKING && nextCheer?.snappedDistanceKm != null) {
+                val nextKm = nextCheer.snappedDistanceKm.coerceIn(0.1, maxKm)
+                if (rawKm >= nextKm) (nextKm - 0.03).coerceAtLeast(0.05) else rawKm
+            } else {
+                rawKm
+            }
+            val offMeters = item.offCourseMeters ?: 0.0
+            val offRouteTip = if (offMeters >= 120.0) {
+                val distLabel = com.example.domain.RaceFormatters.formatDistanceValue(offMeters / 1000.0, current.plan.useMiles)
+                if (item.spotType == SpotType.PARKING) {
+                    "~$distLabel from course · Tap Drive for parking directions."
+                } else {
+                    "~$distLabel off course · Tap Maps for walking directions."
+                }
+            } else if (item.spotType == SpotType.PARKING) {
+                "Tap Drive for turn-by-turn parking directions."
+            } else {
+                "Tap Maps for live directions."
+            }
+            ViewingSpot(
+                orderIndex = (baseOrder + idx).coerceIn(0, 50),
+                name = item.name.trim().take(80).ifBlank { item.queryAddress.take(80) },
+                distanceKm = adjustedKm,
+                latitude = (item.latitude ?: 0.0).coerceIn(-90.0, 90.0),
+                longitude = (item.longitude ?: 0.0).coerceIn(-180.0, 180.0),
+                crowdNote = item.note.trim().take(200),
+                transitTip = offRouteTip.take(200),
+                locked = true,
+                transitMinutes = 0,
+                congestionMinutes = 0,
+                spotType = item.spotType.name,
+                address = item.address.trim().take(160)
+            )
+        }
+
+        val replaceIds = if (replaceExistingCheerAndParking) {
+            current.schedule.filterNot { it.isBreakStop }.map { it.spot.id }
+        } else {
+            emptyList()
+        }
+
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.addSpotsBatch(
+                    planId = planId,
+                    newSpots = builtSpots,
+                    replaceSpotIds = replaceIds
+                )
+                val cheerAdded = builtSpots.count { it.isCheerStop() }
+                val parkingAdded = builtSpots.count { it.isParkingStop() }
+                _snackbarMessage.value = res.fold(
+                    onSuccess = {
+                        when {
+                            cheerAdded > 0 && parkingAdded > 0 ->
+                                "Imported $cheerAdded cheer spot${if (cheerAdded == 1) "" else "s"} & $parkingAdded parking pin${if (parkingAdded == 1) "" else "s"}!"
+                            parkingAdded > 0 ->
+                                "Imported $parkingAdded parking pin${if (parkingAdded == 1) "" else "s"}!"
+                            else ->
+                                "Imported $cheerAdded cheer spot${if (cheerAdded == 1) "" else "s"}!"
+                        }
+                    },
+                    onFailure = { it.message ?: "Could not import stops." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -400,7 +546,7 @@ class RaceDayViewModel internal constructor(
         val current = (uiState.value as? UiState.Success)?.data ?: return
         if (_isBusy.value) return
         val cheerSpots = current.schedule
-            .filterNot { it.isBreakStop }
+            .filter { it.spot.isCheerStop() }
             .map { it.spot }
             .sortedBy { it.distanceKm }
 

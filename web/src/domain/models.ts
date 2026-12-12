@@ -81,7 +81,7 @@ export type RaceStatus = 'PLANNED' | 'LIVE' | 'FINISHED';
 export type CrewRole = 'ORGANIZER' | 'SUPPORTER';
 export type CrewStatus = 'PLANNING' | 'EN_ROUTE' | 'AT_SPOT' | 'CHEERING' | 'DONE';
 export type FeasibilityRating = 'COMFORTABLE' | 'TIGHT' | 'AT_RISK';
-export type SpotType = 'CHEER' | 'BREAK';
+export type SpotType = 'CHEER' | 'BREAK' | 'PARKING';
 export type BreakCategory = 'COFFEE' | 'FOOD' | 'REGROUP' | 'REST';
 export type SpotDifficulty = 'EASY' | 'TIGHT' | 'STRETCH';
 
@@ -216,6 +216,7 @@ export interface ViewingSpot {
   transitMinutes: number;
   congestionMinutes: number;
   spotType: SpotType;
+  address?: string;
   breakCategory: BreakCategory | null;
   plannedStayMinutes: number;
   plannedStartEpochMillis: number;
@@ -283,6 +284,11 @@ export interface ComputedSpotSchedule {
   distanceFromPrevKm: number | null;
   isSkippedByMe: boolean;
   isBreakStop: boolean;
+  isParkingStop: boolean;
+  parkByEpochMillis: number | null;
+  parkingWalkMinutes: number | null;
+  parkingWalkDistanceKm: number | null;
+  inboundFromParking: boolean;
   breakArriveEpochMillis: number | null;
   breakAvailableMinutes: number | null;
   breakExceedsWindow: boolean;
@@ -341,7 +347,8 @@ export function parseCrewStatus(raw: unknown): CrewStatus {
 }
 
 export function parseSpotType(raw: unknown): SpotType {
-  return raw === 'BREAK' ? 'BREAK' : 'CHEER';
+  if (raw === 'BREAK' || raw === 'PARKING') return raw;
+  return 'CHEER';
 }
 
 export function parseBreakCategory(raw: unknown): BreakCategory | null {
@@ -349,8 +356,16 @@ export function parseBreakCategory(raw: unknown): BreakCategory | null {
   return null;
 }
 
+export function isCheerStop(spot: Pick<ViewingSpot, 'spotType'>): boolean {
+  return spot.spotType === 'CHEER';
+}
+
 export function isBreakStop(spot: Pick<ViewingSpot, 'spotType'>): boolean {
   return spot.spotType === 'BREAK';
+}
+
+export function isParkingStop(spot: Pick<ViewingSpot, 'spotType'>): boolean {
+  return spot.spotType === 'PARKING';
 }
 
 export function observationEpochMillis(split: SplitCheckIn): number {

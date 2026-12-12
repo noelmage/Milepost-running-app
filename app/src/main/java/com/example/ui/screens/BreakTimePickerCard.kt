@@ -50,7 +50,7 @@ fun suggestBreakStartEpochMillis(
 ): Long {
     val safeStay = stayMinutes.coerceIn(5, 240)
     val rawEpoch = if (afterSpotId.isNullOrBlank()) {
-        val firstCheerEta = schedule.firstOrNull { !it.isBreakStop }?.runnerEtaEpochMillis
+        val firstCheerEta = schedule.firstOrNull { it.spot.isCheerStop() }?.runnerEtaEpochMillis
             ?: plan.waveStartEpochMillis
         val beforeWave = plan.waveStartEpochMillis - (safeStay + 15) * 60_000L
         val beforeFirstCheer = firstCheerEta - (safeStay + plan.arrivalBufferMinutes + 15) * 60_000L
