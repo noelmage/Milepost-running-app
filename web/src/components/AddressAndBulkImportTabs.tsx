@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Car,
   CheckCircle2,
   Flag,
@@ -25,7 +27,6 @@ import {
   KM_PER_MILE,
   RoutePoint,
   SpotType,
-  isCheerStop,
 } from '../domain/models';
 import { interpolatePointAtKm } from '../domain/paceEngine';
 
@@ -38,6 +39,7 @@ export interface SingleAddressSpotPayload {
   spotType: SpotType;
   crowdNote: string;
   transitTip: string;
+  insertIndex: number | null;
 }
 
 interface PinOrAddressTabProps {
@@ -54,6 +56,7 @@ interface PinOrAddressTabProps {
     longitude: number;
     crowdNote: string;
     transitTip: string;
+    insertIndex: number | null;
   }) => Promise<void>;
   onAddByAddress: (spot: SingleAddressSpotPayload) => Promise<void>;
 }
@@ -85,16 +88,32 @@ export const PinOrAddressTabContent: React.FC<PinOrAddressTabProps> = ({
   const [isSearching, setIsSearching] = useState(false);
   const [resolvedMatch, setResolvedMatch] = useState<GeocodedAddressMatch | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [anchorBeforeSpotId, setAnchorBeforeSpotId] = useState<string>('');
+  const [insertIndexStr, setInsertIndexStr] = useState<string>('');
   const [note, setNote] = useState('');
   const [transitTip, setTransitTip] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const cheerSpots = useMemo(
-    () => schedule.filter((s) => isCheerStop(s.spot)).map((s) => s.spot),
-    [schedule],
-  );
+  const selectedInsertIndex: number | null = useMemo(() => {
+    if (insertIndexStr === '') return null;
+    const parsed = parseInt(insertIndexStr, 10);
+    return Number.isFinite(parsed) ? Math.max(0, Math.min(schedule.length, parsed)) : null;
+  }, [insertIndexStr, schedule.length]);
+
+  const autoInsertPosition = useMemo(() => {
+    let targetKm: number | null = null;
+    if (useAddressLookup) {
+      targetKm = resolvedMatch?.snappedDistanceKm ?? null;
+    } else {
+      const parsed = parseFloat(distInput);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        targetKm = Math.min(plan.totalDistanceKm, plan.useMiles ? parsed * KM_PER_MILE : parsed);
+      }
+    }
+    if (targetKm === null) return null;
+    const idx = schedule.findIndex((item) => item.spot.distanceKm > targetKm);
+    return idx < 0 ? schedule.length + 1 : idx + 1;
+  }, [distInput, plan.totalDistanceKm, plan.useMiles, resolvedMatch, schedule, useAddressLookup]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -146,13 +165,6 @@ export const PinOrAddressTabContent: React.FC<PinOrAddressTabProps> = ({
         setError('Click Find to locate the street address before adding.');
         return;
       }
-      let finalKm = resolvedMatch.snappedDistanceKm;
-      if (spotType === 'PARKING' && anchorBeforeSpotId) {
-        const target = cheerSpots.find((c) => c.id === anchorBeforeSpotId);
-        if (target) {
-          finalKm = Math.max(0.05, target.distanceKm - 0.03);
-        }
-      }
       const computedTip =
         transitTip.trim() ||
         (resolvedMatch.isOffCourse
@@ -164,12 +176,13 @@ export const PinOrAddressTabContent: React.FC<PinOrAddressTabProps> = ({
         await onAddByAddress({
           name: name.trim() || resolvedMatch.suggestedName,
           address: resolvedMatch.displayAddress,
-          distanceKm: Math.min(plan.totalDistanceKm, Math.max(0.05, finalKm)),
+          distanceKm: Math.min(plan.totalDistanceKm, Math.max(0.05, resolvedMatch.snappedDistanceKm)),
           latitude: resolvedMatch.latitude,
           longitude: resolvedMatch.longitude,
           spotType,
           crowdNote: note.trim(),
           transitTip: computedTip,
+          insertIndex: selectedInsertIndex,
         });
       } catch (err) {
         setError((err as Error)?.message || 'Could not add stop.');
@@ -204,6 +217,7 @@ export const PinOrAddressTabContent: React.FC<PinOrAddressTabProps> = ({
         longitude: coord.lng,
         crowdNote: note.trim(),
         transitTip: transitTip.trim(),
+        insertIndex: selectedInsertIndex,
       });
     } catch (err) {
       setError((err as Error)?.message || 'Could not add viewing spot.');
@@ -361,25 +375,6 @@ export const PinOrAddressTabContent: React.FC<PinOrAddressTabProps> = ({
             </div>
           ) : null}
 
-          {spotType === 'PARKING' && cheerSpots.length > 0 ? (
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
-                Optional: Park Before Which Cheer Stop?
-              </label>
-              <select
-                value={anchorBeforeSpotId}
-                onChange={(e) => setAnchorBeforeSpotId(e.target.value)}
-                className="min-h-[42px] w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-semibold text-[var(--foreground)]"
-              >
-                <option value="">Auto (nearest course mile)</option>
-                {cheerSpots.map((spot, idx) => (
-                  <option key={spot.id} value={spot.id}>
-                    Before #{idx + 1} · {spot.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : null}
         </div>
       ) : (
         <div className="space-y-3">
@@ -403,6 +398,39 @@ export const PinOrAddressTabContent: React.FC<PinOrAddressTabProps> = ({
           </div>
         </div>
       )}
+
+      {schedule.length > 0 ? (
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
+            Itinerary Order
+          </label>
+          <select
+            aria-label="Itinerary order for new stop"
+            value={insertIndexStr}
+            onChange={(e) => setInsertIndexStr(e.target.value)}
+            className="min-h-[44px] w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-semibold text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+          >
+            <option value="">
+              {autoInsertPosition !== null
+                ? `Auto (#${autoInsertPosition} by course ${plan.useMiles ? 'mile' : 'km'})`
+                : `Auto (by course ${plan.useMiles ? 'mile' : 'km'})`}
+            </option>
+            <option value="0">1st · Start of itinerary</option>
+            {schedule.map((item, idx) => {
+              const typeTag = item.isParkingStop
+                ? 'Parking'
+                : item.isBreakStop
+                  ? 'Break'
+                  : 'Cheer';
+              return (
+                <option key={item.spot.id} value={String(idx + 1)}>
+                  After #{idx + 1} · {item.spot.name} ({typeTag})
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      ) : null}
 
       <div>
         <label className="mb-1 block text-xs font-semibold text-[var(--muted)]">
@@ -611,6 +639,17 @@ export const BulkAddressImportTabContent: React.FC<BulkImportTabProps> = ({
     }
   };
 
+  const movePreviewRow = (idx: number, delta: number) => {
+    setPreviewItems((prev) => {
+      const target = idx + delta;
+      if (idx < 0 || idx >= prev.length || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
   const selectedReady = previewItems.filter(
     (item) => item.selected && item.latitude !== null && item.longitude !== null,
   );
@@ -707,7 +746,7 @@ export const BulkAddressImportTabContent: React.FC<BulkImportTabProps> = ({
           </div>
 
           <div className="max-h-[38vh] space-y-2 overflow-y-auto pr-0.5">
-            {previewItems.map((item) => {
+            {previewItems.map((item, idx) => {
               const resolved = item.latitude !== null && item.longitude !== null;
               const isParking = item.spotType === 'PARKING';
               return (
@@ -736,7 +775,34 @@ export const BulkAddressImportTabContent: React.FC<BulkImportTabProps> = ({
                       className="mt-0.5 h-4 w-4 accent-[var(--primary)]"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-bold text-[var(--foreground)]">{item.name}</div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 truncate font-bold text-[var(--foreground)]">
+                          <span className="font-mono-num mr-1 text-[var(--muted)]">#{idx + 1}</span>
+                          {item.name}
+                        </div>
+                        {previewItems.length > 1 ? (
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`Move ${item.name} up`}
+                              disabled={idx === 0}
+                              onClick={() => movePreviewRow(idx, -1)}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-35"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Move ${item.name} down`}
+                              disabled={idx === previewItems.length - 1}
+                              onClick={() => movePreviewRow(idx, 1)}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-35"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
                       {resolved && item.snappedDistanceKm !== null ? (
                         <div
                           className={`font-mono-num mt-0.5 text-[11px] font-semibold ${

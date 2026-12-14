@@ -14,7 +14,11 @@ data class ParsedGpxCourse(
 
 object GpxRouteParser {
 
-    fun parse(inputStream: InputStream, fallbackName: String = "Custom GPX Route"): Result<ParsedGpxCourse> {
+    fun parse(
+        inputStream: InputStream,
+        fallbackName: String = "Custom GPX Route",
+        maxPoints: Int = 96
+    ): Result<ParsedGpxCourse> {
         return try {
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
@@ -104,7 +108,7 @@ object GpxRouteParser {
                 return Result.failure(IllegalArgumentException("GPX route distance is too short (under 0.5 km)."))
             }
 
-            val downsampled = downsamplePoints(fullPoints, maxPoints = 96)
+            val downsampled = simplifyRoutePoints(fullPoints, maxPoints = maxPoints.coerceIn(20, 280))
             val candidates = extractCandidates(downsampled, namedWaypoints, totalKm)
             val cleanName = (trackName ?: fallbackName).take(80).ifBlank { "Custom GPX Route" }
 
@@ -121,15 +125,88 @@ object GpxRouteParser {
         }
     }
 
-    private fun downsamplePoints(points: List<RoutePoint>, maxPoints: Int): List<RoutePoint> {
-        if (points.size <= maxPoints) return points
-        val result = mutableListOf<RoutePoint>()
-        val step = (points.size - 1).toDouble() / (maxPoints - 1)
-        for (i in 0 until maxPoints) {
-            val idx = (i * step).roundToInt().coerceIn(0, points.lastIndex)
-            result.add(points[idx])
+    /**
+     * Turn-preserving Douglas-Peucker simplification bounded to [maxPoints] vertices.
+     * Preserves sharp street corners and exact cumulative km along the route rather than
+     * cutting diagonally across city blocks like uniform index sampling.
+     */
+    internal fun simplifyRoutePoints(points: List<RoutePoint>, maxPoints: Int): List<RoutePoint> {
+        if (points.size <= maxPoints || maxPoints < 2) return points
+
+        val meanLatRad = Math.toRadians(points.sumOf { it.lat } / points.size)
+        val lngScale = kotlin.math.cos(meanLatRad).coerceAtLeast(0.2)
+
+        fun perpDist(p: RoutePoint, a: RoutePoint, b: RoutePoint): Double {
+            val ax = a.lng * lngScale
+            val ay = a.lat
+            val bx = b.lng * lngScale
+            val by = b.lat
+            val px = p.lng * lngScale
+            val py = p.lat
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            if (lenSq <= 1e-18) return kotlin.math.hypot(px - ax, py - ay)
+            val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0.0, 1.0)
+            return kotlin.math.hypot(px - (ax + t * dx), py - (ay + t * dy))
         }
-        return result
+
+        fun runDp(epsilon: Double): List<RoutePoint> {
+            val keep = BooleanArray(points.size)
+            keep[0] = true
+            keep[points.lastIndex] = true
+            val stack = ArrayDeque<Pair<Int, Int>>()
+            stack.addLast(0 to points.lastIndex)
+            while (stack.isNotEmpty()) {
+                val (start, end) = stack.removeLast()
+                var maxDist = -1.0
+                var splitIdx = -1
+                val a = points[start]
+                val b = points[end]
+                for (i in (start + 1) until end) {
+                    val d = perpDist(points[i], a, b)
+                    if (d > maxDist) {
+                        maxDist = d
+                        splitIdx = i
+                    }
+                }
+                if (maxDist > epsilon && splitIdx != -1) {
+                    keep[splitIdx] = true
+                    stack.addLast(start to splitIdx)
+                    stack.addLast(splitIdx to end)
+                }
+            }
+            val out = ArrayList<RoutePoint>(points.size)
+            for (i in points.indices) {
+                if (keep[i]) out.add(points[i])
+            }
+            return out
+        }
+
+        // Binary search for the tightest tolerance that fits within maxPoints
+        var lo = 0.00001 // ~1.1 m
+        var hi = 0.05    // ~5.5 km
+        var best = runDp(hi)
+        if (best.size > maxPoints) {
+            // Fallback uniform cap if route has extreme zigzags
+            val capped = mutableListOf<RoutePoint>()
+            val step = (best.size - 1).toDouble() / (maxPoints - 1)
+            for (i in 0 until maxPoints) {
+                capped.add(best[(i * step).roundToInt().coerceIn(0, best.lastIndex)])
+            }
+            return capped
+        }
+        repeat(16) {
+            val mid = (lo + hi) * 0.5
+            val candidate = runDp(mid)
+            if (candidate.size <= maxPoints) {
+                best = candidate
+                hi = mid
+            } else {
+                lo = mid
+            }
+        }
+        return best
     }
 
     private fun extractCandidates(

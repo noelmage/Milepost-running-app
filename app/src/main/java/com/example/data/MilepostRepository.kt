@@ -108,7 +108,7 @@ class MilepostRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ViewingSpot::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(compareBy<ViewingSpot> { it.distanceKm }.thenBy { it.orderIndex })
+                        .sortedWith(compareBy<ViewingSpot> { it.orderIndex }.thenBy { it.distanceKm })
                 }
                 .catch { error ->
                     val root = unwrapFirestoreError(error) ?: throw error
@@ -320,6 +320,34 @@ class MilepostRepository(
         }
     }
 
+    suspend fun updatePlanCourseRoute(
+        planId: String,
+        routePoints: List<RoutePoint>,
+        totalDistanceKm: Double
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            require(routePoints.size >= 2) { "Imported route must contain at least 2 points." }
+            val trimmedPoints = routePoints.take(280).map { it.toFirestoreMap() }
+            val safeKm = totalDistanceKm.coerceIn(0.5, 99.5)
+            db.collection("cheerPlans").document(planId).update(
+                mapOf(
+                    "courseSource" to CourseSource.GPX.name,
+                    "presetCourseId" to "",
+                    "totalDistanceKm" to safeKm,
+                    "routePoints" to trimmedPoints,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, FirestoreArea.PLANS)
+            Result.failure(e)
+        }
+    }
+
     suspend fun replaceSpots(
         planId: String,
         existingSpotIds: List<String>,
@@ -389,6 +417,90 @@ class MilepostRepository(
         }
     }
 
+    /**
+     * Atomically inserts [spot] at [insertIndex] within [existingOrderedSpots] and normalizes
+     * all spots to dense orderIndex values (0..N) in a single Firestore write batch.
+     */
+    suspend fun insertSpotAt(
+        planId: String,
+        spot: ViewingSpot,
+        existingOrderedSpots: List<ViewingSpot>,
+        insertIndex: Int
+    ): Result<String> {
+        return try {
+            requireUserId()
+            require(spot.name.trim().isNotEmpty()) { "Spot name is required." }
+            val safeExisting = existingOrderedSpots.filter { it.id.isNotBlank() }
+            val clampedIndex = insertIndex.coerceIn(0, safeExisting.size.coerceAtMost(50))
+            val spotsCol = db.collection("cheerPlans").document(planId).collection("spots")
+            val newRef = spotsCol.document()
+            val batch = db.batch()
+
+            batch.set(newRef, spotToCreateMap(spot.copy(orderIndex = clampedIndex)))
+
+            safeExisting.forEachIndexed { oldIdx, existing ->
+                val newIdx = (if (oldIdx >= clampedIndex) oldIdx + 1 else oldIdx).coerceIn(0, 50)
+                if (existing.orderIndex != newIdx) {
+                    batch.update(
+                        spotsCol.document(existing.id),
+                        mapOf(
+                            "orderIndex" to newIdx,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            batch.commit().await()
+            Result.success(newRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, FirestoreArea.SPOTS)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Persists a new explicit itinerary order by writing dense orderIndex (0..N-1) across
+     * all provided spots in a single atomic Firestore write batch.
+     */
+    suspend fun reorderSpots(
+        planId: String,
+        orderedSpots: List<ViewingSpot>
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            val validSpots = orderedSpots.filter { it.id.isNotBlank() }.take(51)
+            if (validSpots.isEmpty()) return Result.success(Unit)
+            val spotsCol = db.collection("cheerPlans").document(planId).collection("spots")
+            val batch = db.batch()
+            var hasChanges = false
+            validSpots.forEachIndexed { idx, spot ->
+                val targetIndex = idx.coerceIn(0, 50)
+                if (spot.orderIndex != targetIndex) {
+                    batch.update(
+                        spotsCol.document(spot.id),
+                        mapOf(
+                            "orderIndex" to targetIndex,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    hasChanges = true
+                }
+            }
+            if (hasChanges) {
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, FirestoreArea.SPOTS)
+            Result.failure(e)
+        }
+    }
+
     suspend fun addBreakStop(
         planId: String,
         name: String,
@@ -436,6 +548,46 @@ class MilepostRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, FirestoreArea.SPOTS)
+            Result.failure(e)
+        }
+    }
+
+    data class SpotLocationUpdate(
+        val spotId: String,
+        val latitude: Double,
+        val longitude: Double,
+        val distanceKm: Double,
+        val address: String
+    )
+
+    suspend fun updateSpotLocationsBatch(
+        planId: String,
+        updates: List<SpotLocationUpdate>
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            val valid = updates.filter { it.spotId.isNotBlank() }.take(50)
+            if (valid.isEmpty()) return Result.success(Unit)
+            val spotsCol = db.collection("cheerPlans").document(planId).collection("spots")
+            val batch = db.batch()
+            valid.forEach { u ->
+                batch.update(
+                    spotsCol.document(u.spotId),
+                    mapOf(
+                        "latitude" to u.latitude.coerceIn(-90.0, 90.0),
+                        "longitude" to u.longitude.coerceIn(-180.0, 180.0),
+                        "distanceKm" to u.distanceKm.coerceIn(0.0, 100.0),
+                        "address" to u.address.trim().take(160),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

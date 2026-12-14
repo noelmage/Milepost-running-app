@@ -1,5 +1,5 @@
-import { RoutePoint, SpotType } from './models';
-import { haversineKm } from './paceEngine';
+import { RoutePoint, SpotType, ViewingSpot } from './models';
+import { haversineKm, interpolatePointAtKm } from './paceEngine';
 
 export interface RouteSnapResult {
   snappedDistanceKm: number;
@@ -187,4 +187,39 @@ export function parseAddressList(rawText: string): ParsedAddressLine[] {
   }
 
   return result;
+}
+
+const LEADING_HOUSE_NUMBER_REGEX = /^\d+[a-zA-Z]?\s+/;
+
+/**
+ * Counts saved non-break stops whose stored coordinates or snapped course distances
+ * have drifted out of sync with the active route polyline.
+ */
+export function countStalePins(spots: ViewingSpot[], routePoints: RoutePoint[]): number {
+  if (routePoints.length < 2) return 0;
+  const maxKm = Math.max(1, routePoints[routePoints.length - 1].km);
+  let staleCount = 0;
+
+  for (const spot of spots) {
+    if (spot.spotType === 'BREAK') continue;
+    const isAddressOrParking =
+      spot.spotType === 'PARKING' ||
+      (spot.address ?? '').trim().length > 0 ||
+      LEADING_HOUSE_NUMBER_REGEX.test(spot.name.trim());
+
+    if (isAddressOrParking) {
+      const snap = snapPointToRoute(spot.latitude, spot.longitude, routePoints);
+      if (!snap.isFarFromCourse && Math.abs(snap.snappedDistanceKm - spot.distanceKm) > 0.35) {
+        staleCount += 1;
+      }
+    } else {
+      const safeKm = clamp(spot.distanceKm, 0, maxKm);
+      const expected = interpolatePointAtKm(routePoints, safeKm);
+      const driftMeters = haversineKm(spot.latitude, spot.longitude, expected.lat, expected.lng) * 1000;
+      if (driftMeters > 120) {
+        staleCount += 1;
+      }
+    }
+  }
+  return staleCount;
 }

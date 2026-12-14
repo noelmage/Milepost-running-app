@@ -23,6 +23,8 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -88,7 +90,12 @@ fun ViewingSpotGuidebookCard(
     onJustPassed: () -> Unit,
     onUndoSplit: () -> Unit,
     onEditBreakTime: () -> Unit = {},
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    reorderMode: Boolean = false,
+    schedulePosition: Int = 0,
+    totalStopsCount: Int = 1,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {}
 ) {
     if (item.isParkingStop) {
         ParkingStopGuidebookCard(
@@ -103,7 +110,12 @@ fun ViewingSpotGuidebookCard(
             onNavigateDrive = onNavigateMaps,
             onCheckInHere = onCheckInHere,
             onToggleSkip = onToggleSkip,
-            onRemove = onRemove
+            onRemove = onRemove,
+            reorderMode = reorderMode,
+            schedulePosition = schedulePosition,
+            totalStopsCount = totalStopsCount,
+            onMoveUp = onMoveUp,
+            onMoveDown = onMoveDown
         )
         return
     }
@@ -118,7 +130,12 @@ fun ViewingSpotGuidebookCard(
             onNavigateMaps = onNavigateMaps,
             onToggleSkip = onToggleSkip,
             onEditBreakTime = onEditBreakTime,
-            onRemove = onRemove
+            onRemove = onRemove,
+            reorderMode = reorderMode,
+            schedulePosition = schedulePosition,
+            totalStopsCount = totalStopsCount,
+            onMoveUp = onMoveUp,
+            onMoveDown = onMoveDown
         )
         return
     }
@@ -131,7 +148,12 @@ fun ViewingSpotGuidebookCard(
             selected = selected,
             actionsEnabled = checkInEnabled,
             onSelect = onSelect,
-            onAttend = onToggleSkip
+            onAttend = onToggleSkip,
+            reorderMode = reorderMode,
+            schedulePosition = schedulePosition,
+            totalStopsCount = totalStopsCount,
+            onMoveUp = onMoveUp,
+            onMoveDown = onMoveDown
         )
         return
     }
@@ -153,6 +175,17 @@ fun ViewingSpotGuidebookCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (reorderMode) {
+                SpotReorderControlsBar(
+                    position = schedulePosition,
+                    totalCount = totalStopsCount,
+                    enabled = checkInEnabled,
+                    spotId = item.spot.id,
+                    spotName = item.spot.name,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -374,7 +407,12 @@ private fun SkippedCheerSpotCard(
     selected: Boolean,
     actionsEnabled: Boolean,
     onSelect: () -> Unit,
-    onAttend: () -> Unit
+    onAttend: () -> Unit,
+    reorderMode: Boolean,
+    schedulePosition: Int,
+    totalStopsCount: Int,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -393,6 +431,17 @@ private fun SkippedCheerSpotCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (reorderMode) {
+                SpotReorderControlsBar(
+                    position = schedulePosition,
+                    totalCount = totalStopsCount,
+                    enabled = actionsEnabled,
+                    spotId = item.spot.id,
+                    spotName = item.spot.name,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -448,7 +497,12 @@ private fun BreakStopGuidebookCard(
     onNavigateMaps: () -> Unit,
     onToggleSkip: () -> Unit,
     onEditBreakTime: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    reorderMode: Boolean,
+    schedulePosition: Int,
+    totalStopsCount: Int,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit
 ) {
     val category = item.spot.parsedBreakCategory() ?: BreakCategory.REGROUP
     val stayMins = item.spot.plannedStayMinutes.coerceAtLeast(5)
@@ -465,49 +519,64 @@ private fun BreakStopGuidebookCard(
                 .clickable(onClick = onSelect)
                 .testTag("spot_card_${item.spot.id}")
         ) {
-            Row(
+            Column(
                 modifier = Modifier.padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = breakCategoryIcon(category),
-                        contentDescription = category.label,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                if (reorderMode) {
+                    SpotReorderControlsBar(
+                        position = schedulePosition,
+                        totalCount = totalStopsCount,
+                        enabled = actionsEnabled,
+                        spotId = item.spot.id,
+                        spotName = item.spot.name,
+                        onMoveUp = onMoveUp,
+                        onMoveDown = onMoveDown
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.spot.name,
-                        style = MaterialTheme.typography.titleSmall.copy(textDecoration = TextDecoration.LineThrough),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${category.label} break · Skipped by you",
-                        style = MilepostTextStyles.TelemetrySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    onClick = onToggleSkip,
-                    enabled = actionsEnabled,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("skip_spot_button_${item.spot.id}")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Join", style = MaterialTheme.typography.labelLarge)
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = breakCategoryIcon(category),
+                            contentDescription = category.label,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.spot.name,
+                            style = MaterialTheme.typography.titleSmall.copy(textDecoration = TextDecoration.LineThrough),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${category.label} break · Skipped by you",
+                            style = MilepostTextStyles.TelemetrySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onToggleSkip,
+                        enabled = actionsEnabled,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("skip_spot_button_${item.spot.id}")
+                    ) {
+                        Text("Join", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
@@ -531,6 +600,17 @@ private fun BreakStopGuidebookCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (reorderMode) {
+                SpotReorderControlsBar(
+                    position = schedulePosition,
+                    totalCount = totalStopsCount,
+                    enabled = actionsEnabled,
+                    spotId = item.spot.id,
+                    spotName = item.spot.name,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -756,7 +836,12 @@ private fun ParkingStopGuidebookCard(
     onNavigateDrive: () -> Unit,
     onCheckInHere: () -> Unit,
     onToggleSkip: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    reorderMode: Boolean,
+    schedulePosition: Int,
+    totalStopsCount: Int,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.3f
     val parkingAccent = if (isDark) ParkingBlueDark else ParkingBlueLight
@@ -774,48 +859,63 @@ private fun ParkingStopGuidebookCard(
                 .clickable(onClick = onSelect)
                 .testTag("spot_card_${item.spot.id}")
         ) {
-            Row(
+            Column(
                 modifier = Modifier.padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "P",
-                        style = MilepostTextStyles.TelemetryMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (reorderMode) {
+                    SpotReorderControlsBar(
+                        position = schedulePosition,
+                        totalCount = totalStopsCount,
+                        enabled = actionsEnabled,
+                        spotId = item.spot.id,
+                        spotName = item.spot.name,
+                        onMoveUp = onMoveUp,
+                        onMoveDown = onMoveDown
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.spot.name,
-                        style = MaterialTheme.typography.titleSmall.copy(textDecoration = TextDecoration.LineThrough),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Parking pin · Skipped by you",
-                        style = MilepostTextStyles.TelemetrySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    onClick = onToggleSkip,
-                    enabled = actionsEnabled,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("skip_spot_button_${item.spot.id}")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Use", style = MaterialTheme.typography.labelLarge)
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "P",
+                            style = MilepostTextStyles.TelemetryMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.spot.name,
+                            style = MaterialTheme.typography.titleSmall.copy(textDecoration = TextDecoration.LineThrough),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Parking pin · Skipped by you",
+                            style = MilepostTextStyles.TelemetrySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onToggleSkip,
+                        enabled = actionsEnabled,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("skip_spot_button_${item.spot.id}")
+                    ) {
+                        Text("Use", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
@@ -839,6 +939,17 @@ private fun ParkingStopGuidebookCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (reorderMode) {
+                SpotReorderControlsBar(
+                    position = schedulePosition,
+                    totalCount = totalStopsCount,
+                    enabled = actionsEnabled,
+                    spotId = item.spot.id,
+                    spotName = item.spot.name,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1044,6 +1155,77 @@ private fun ParkingStopGuidebookCard(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotReorderControlsBar(
+    position: Int,
+    totalCount: Int,
+    enabled: Boolean,
+    spotId: String,
+    spotName: String,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "STOP #${position + 1} OF $totalCount",
+                style = MilepostTextStyles.EditorialKicker,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onMoveUp,
+                    enabled = enabled && position > 0,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("move_spot_up_$spotId")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowUpward,
+                        contentDescription = "Move $spotName earlier in itinerary",
+                        tint = if (enabled && position > 0) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        }
+                    )
+                }
+                IconButton(
+                    onClick = onMoveDown,
+                    enabled = enabled && position < totalCount - 1,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("move_spot_down_$spotId")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowDownward,
+                        contentDescription = "Move $spotName later in itinerary",
+                        tint = if (enabled && position < totalCount - 1) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        }
+                    )
                 }
             }
         }

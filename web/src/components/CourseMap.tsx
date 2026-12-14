@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus, RotateCcw, Route } from 'lucide-react';
 import { RoadPolyline, RoadTier, loadMajorRoadsForRoute } from '../data/majorRoads';
+import { snapPointToRoute } from '../domain/addressImport';
 import { ComputedSpotSchedule, FeasibilityRating, RoutePoint } from '../domain/models';
 import { formatDistance } from '../domain/formatters';
 
@@ -35,10 +36,11 @@ const FEASIBILITY_COLORS: Record<FeasibilityRating, string> = {
 };
 
 const ROAD_STYLE: Record<RoadTier, { colorLight: string; colorDark: string; width: number }> = {
-  MOTORWAY: { colorLight: 'rgba(132, 118, 102, 0.42)', colorDark: 'rgba(160, 146, 130, 0.36)', width: 2.2 },
-  TRUNK: { colorLight: 'rgba(142, 128, 112, 0.36)', colorDark: 'rgba(155, 142, 128, 0.30)', width: 1.7 },
-  PRIMARY: { colorLight: 'rgba(152, 140, 124, 0.28)', colorDark: 'rgba(148, 138, 124, 0.24)', width: 1.25 },
-  SECONDARY: { colorLight: 'rgba(165, 154, 140, 0.22)', colorDark: 'rgba(140, 130, 118, 0.18)', width: 0.9 },
+  MOTORWAY: { colorLight: 'rgba(132, 118, 102, 0.44)', colorDark: 'rgba(160, 146, 130, 0.38)', width: 2.2 },
+  TRUNK: { colorLight: 'rgba(142, 128, 112, 0.38)', colorDark: 'rgba(155, 142, 128, 0.32)', width: 1.7 },
+  PRIMARY: { colorLight: 'rgba(152, 140, 124, 0.30)', colorDark: 'rgba(148, 138, 124, 0.25)', width: 1.25 },
+  SECONDARY: { colorLight: 'rgba(165, 154, 140, 0.25)', colorDark: 'rgba(140, 130, 118, 0.20)', width: 0.95 },
+  TERTIARY: { colorLight: 'rgba(170, 160, 146, 0.18)', colorDark: 'rgba(136, 126, 116, 0.14)', width: 0.7 },
 };
 
 function computeBounds(routePoints: RoutePoint[], schedule: ComputedSpotSchedule[]): Bounds {
@@ -198,9 +200,9 @@ export const CourseMap: React.FC<CourseMapProps> = ({
     }
     ctx.stroke();
 
-    // Batched 4-path OSM major road renderer (matches Android CourseMapRoadRenderer.kt)
+    // Batched 5-path OSM road renderer (matches Android CourseMapRoadRenderer.kt)
     if (showRoads && roads.length > 0) {
-      const tiers: RoadTier[] = ['SECONDARY', 'PRIMARY', 'TRUNK', 'MOTORWAY'];
+      const tiers: RoadTier[] = ['TERTIARY', 'SECONDARY', 'PRIMARY', 'TRUNK', 'MOTORWAY'];
       for (const tier of tiers) {
         const style = ROAD_STYLE[tier];
         ctx.beginPath();
@@ -290,6 +292,40 @@ export const CourseMap: React.FC<CourseMapProps> = ({
 
     // Viewing spot, parking pin, & break stop medallions
     const parkingFill = isDark ? '#7EB4E2' : '#2B5B84';
+
+    // Draw subtle dotted tether lines from off-course address/parking pins (>=60m) to their snapped course anchor
+    if (routePoints.length >= 2) {
+      const routeAccent = isDark ? '#EA7C63' : '#C84B31';
+      for (const item of schedule) {
+        if (item.isSkippedByMe || item.isBreakStop) continue;
+        const snap = snapPointToRoute(item.spot.latitude, item.spot.longitude, routePoints);
+        if (snap.offCourseMeters < 60) continue;
+        const [px, py] = project(item.spot.latitude, item.spot.longitude);
+        const [ax, ay] = project(snap.snappedLat, snap.snappedLng);
+        const tetherColor = item.isParkingStop ? parkingFill : routeAccent;
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([4, 4]);
+        ctx.moveTo(px, py);
+        ctx.lineTo(ax, ay);
+        ctx.strokeStyle = tetherColor;
+        ctx.globalAlpha = 0.72;
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 4, 0, Math.PI * 2);
+        ctx.fillStyle = tetherColor;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = isDark ? '#24201C' : '#FFFDF9';
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     let cheerCounter = 0;
     schedule.forEach((item) => {
       if (!item.isBreakStop && !item.isParkingStop) {

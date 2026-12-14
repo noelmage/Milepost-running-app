@@ -1,13 +1,16 @@
 package com.example.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AddressGeocoder
 import com.example.data.BulkAddressPreviewItem
 import com.example.data.MilepostRepository
 import com.example.data.PendingSplit
 import com.example.data.PendingSplitQueue
 import com.example.data.SplitSyncState
 import com.example.data.unwrapFirestoreError
+import com.example.domain.AddressImportEngine
 import com.example.domain.BreakCategory
 import com.example.domain.CandidateSpot
 import com.example.domain.CheerPlan
@@ -18,6 +21,7 @@ import com.example.domain.CrewStatus
 import com.example.domain.LiveRaceTelemetry
 import com.example.domain.mergeRaceSplits
 import com.example.domain.PaceProjectionEngine
+import com.example.domain.ParsedGpxCourse
 import com.example.domain.PresetMarathonCourses
 import com.example.domain.RaceStatus
 import com.example.domain.RoutePoint
@@ -334,27 +338,51 @@ class RaceDayViewModel internal constructor(
         }
     }
 
-    fun addCustomSpot(name: String, distanceKm: Double, crowdNote: String, transitTip: String) {
+    private fun autoInsertIndexForDistance(
+        schedule: List<ComputedSpotSchedule>,
+        distanceKm: Double
+    ): Int {
+        val idx = schedule.indexOfFirst { it.spot.distanceKm > distanceKm }
+        return if (idx >= 0) idx else schedule.size
+    }
+
+    fun addCustomSpot(
+        name: String,
+        distanceKm: Double,
+        crowdNote: String,
+        transitTip: String,
+        insertIndex: Int? = null
+    ) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value) return
+        _isBusy.value = true
         viewModelScope.launch {
-            val pt = ViewingSpotOptimizer.interpolatePointAtKm(current.routePoints, distanceKm)
-            val newSpot = ViewingSpot(
-                orderIndex = current.schedule.size,
-                name = name.trim().ifBlank { "Milepost Spot" },
-                distanceKm = distanceKm.coerceIn(0.2, current.plan.totalDistanceKm),
-                latitude = pt.lat,
-                longitude = pt.lng,
-                crowdNote = crowdNote.trim().ifBlank { "Custom cheer spot added by crew." },
-                transitTip = transitTip.trim().ifBlank { "Tap Navigate in Maps for live routing." },
-                locked = true,
-                transitMinutes = 0,
-                congestionMinutes = 0
-            )
-            val res = repository.addSpot(planId, newSpot)
-            res.fold(
-                onSuccess = { _snackbarMessage.value = "Added ${newSpot.name} to the cheer plan." },
-                onFailure = { _snackbarMessage.value = it.message ?: "Could not add viewing spot." }
-            )
+            try {
+                val safeKm = distanceKm.coerceIn(0.2, current.plan.totalDistanceKm)
+                val pt = ViewingSpotOptimizer.interpolatePointAtKm(current.routePoints, safeKm)
+                val existingOrdered = current.schedule.map { it.spot }
+                val targetIndex = (insertIndex ?: autoInsertIndexForDistance(current.schedule, safeKm))
+                    .coerceIn(0, existingOrdered.size.coerceAtMost(50))
+                val newSpot = ViewingSpot(
+                    orderIndex = targetIndex,
+                    name = name.trim().ifBlank { "Milepost Spot" },
+                    distanceKm = safeKm,
+                    latitude = pt.lat,
+                    longitude = pt.lng,
+                    crowdNote = crowdNote.trim().ifBlank { "Custom cheer spot added by crew." },
+                    transitTip = transitTip.trim().ifBlank { "Tap Navigate in Maps for live routing." },
+                    locked = true,
+                    transitMinutes = 0,
+                    congestionMinutes = 0
+                )
+                val res = repository.insertSpotAt(planId, newSpot, existingOrdered, targetIndex)
+                res.fold(
+                    onSuccess = { _snackbarMessage.value = "Added ${newSpot.name} at stop #${targetIndex + 1}." },
+                    onFailure = { _snackbarMessage.value = it.message ?: "Could not add viewing spot." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -366,13 +394,15 @@ class RaceDayViewModel internal constructor(
         longitude: Double,
         spotType: SpotType,
         crowdNote: String,
-        transitTip: String
+        transitTip: String,
+        insertIndex: Int? = null
     ) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
         if (_isBusy.value) return
         _isBusy.value = true
         viewModelScope.launch {
             try {
+                val safeKm = distanceKm.coerceIn(0.05, current.plan.totalDistanceKm.coerceAtLeast(1.0))
                 val cleanName = name.trim().take(80).ifBlank {
                     address.substringBefore(",").trim().take(80).ifBlank {
                         if (spotType == SpotType.PARKING) "Parking Pin" else "Cheer Stop"
@@ -383,10 +413,13 @@ class RaceDayViewModel internal constructor(
                 } else {
                     "Tap Maps for live walking or transit directions."
                 }
+                val existingOrdered = current.schedule.map { it.spot }
+                val targetIndex = (insertIndex ?: autoInsertIndexForDistance(current.schedule, safeKm))
+                    .coerceIn(0, existingOrdered.size.coerceAtMost(50))
                 val newSpot = ViewingSpot(
-                    orderIndex = current.schedule.size.coerceIn(0, 50),
+                    orderIndex = targetIndex,
                     name = cleanName,
-                    distanceKm = distanceKm.coerceIn(0.05, current.plan.totalDistanceKm.coerceAtLeast(1.0)),
+                    distanceKm = safeKm,
                     latitude = latitude.coerceIn(-90.0, 90.0),
                     longitude = longitude.coerceIn(-180.0, 180.0),
                     crowdNote = crowdNote.trim().take(200),
@@ -397,17 +430,269 @@ class RaceDayViewModel internal constructor(
                     spotType = spotType.name,
                     address = address.trim().take(160)
                 )
-                val res = repository.addSpot(planId, newSpot)
+                val res = repository.insertSpotAt(planId, newSpot, existingOrdered, targetIndex)
                 _snackbarMessage.value = res.fold(
                     onSuccess = {
                         if (spotType == SpotType.PARKING) {
-                            "Added $cleanName parking pin to your itinerary."
+                            "Added $cleanName parking pin at stop #${targetIndex + 1}."
                         } else {
-                            "Added $cleanName to your cheer plan."
+                            "Added $cleanName at stop #${targetIndex + 1}."
                         }
                     },
                     onFailure = { it.message ?: "Could not add stop." }
                 )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun moveSpot(spotId: String, delta: Int) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value || current.isFinished) return
+        val ordered = current.schedule.map { it.spot }.toMutableList()
+        val fromIdx = ordered.indexOfFirst { it.id == spotId }
+        val toIdx = fromIdx + delta
+        if (fromIdx < 0 || toIdx !in ordered.indices) return
+        val moved = ordered.removeAt(fromIdx)
+        ordered.add(toIdx, moved)
+
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.reorderSpots(planId, ordered)
+                if (res.isFailure) {
+                    _snackbarMessage.value = res.exceptionOrNull()?.message ?: "Could not reorder stops."
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun resetOrderByCourseMile() {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value || current.isFinished) return
+        val sortedByMile = current.schedule
+            .map { it.spot }
+            .sortedWith(compareBy<ViewingSpot> { it.distanceKm }.thenBy { it.orderIndex })
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.reorderSpots(planId, sortedByMile)
+                _snackbarMessage.value = res.fold(
+                    onSuccess = { "Itinerary sorted by course mile." },
+                    onFailure = { it.message ?: "Could not reset stop order." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun refreshAddressPinLocations(context: Context) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value || current.isFinished) return
+        val syncableItems = current.schedule.filter { !it.isBreakStop }
+        if (syncableItems.isEmpty()) {
+            _snackbarMessage.value = "No stops to re-sync."
+            return
+        }
+
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val appContext = context.applicationContext
+                val addressRegex = Regex("^\\d+[a-zA-Z]?\\s+")
+                val needsGeocode = syncableItems.any { item ->
+                    item.spot.address.isNotBlank() || addressRegex.containsMatchIn(item.spot.name.trim())
+                }
+                val regionHint = if (needsGeocode) {
+                    AddressGeocoder.resolveCourseRegionHint(
+                        context = appContext,
+                        presetCourseId = current.plan.presetCourseId,
+                        routePoints = current.routePoints
+                    )
+                } else {
+                    ""
+                }
+                val maxKm = current.plan.totalDistanceKm.coerceAtLeast(1.0)
+                val updates = mutableListOf<MilepostRepository.SpotLocationUpdate>()
+
+                for (item in syncableItems) {
+                    val spot = item.spot
+                    val hasLeadingHouseNum = addressRegex.containsMatchIn(spot.name.trim())
+                    val isAddressStop = spot.address.isNotBlank() || hasLeadingHouseNum
+
+                    if (isAddressStop) {
+                        val query = if (hasLeadingHouseNum) spot.name.trim() else spot.address.trim()
+                        val res = AddressGeocoder.geocodeSingle(
+                            context = appContext,
+                            rawInput = query,
+                            routePoints = current.routePoints,
+                            regionHint = regionHint,
+                            bypassCache = true
+                        )
+                        res.fold(
+                            onSuccess = { match ->
+                                if (!match.isFarFromCourse) {
+                                    updates.add(
+                                        MilepostRepository.SpotLocationUpdate(
+                                            spotId = spot.id,
+                                            latitude = match.latitude,
+                                            longitude = match.longitude,
+                                            distanceKm = match.snappedDistanceKm.coerceIn(0.05, maxKm),
+                                            address = match.displayAddress
+                                        )
+                                    )
+                                }
+                            },
+                            onFailure = {
+                                // Offline/geocoder fallback: preserve exact coordinates and re-snap course mile
+                                val snap = AddressImportEngine.snapPointToRoute(
+                                    lat = spot.latitude,
+                                    lng = spot.longitude,
+                                    routePoints = current.routePoints
+                                )
+                                if (!snap.isFarFromCourse) {
+                                    updates.add(
+                                        MilepostRepository.SpotLocationUpdate(
+                                            spotId = spot.id,
+                                            latitude = spot.latitude,
+                                            longitude = spot.longitude,
+                                            distanceKm = snap.snappedDistanceKm.coerceIn(0.05, maxKm),
+                                            address = spot.address
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    } else if (item.isParkingStop) {
+                        // Keep exact parking pin coordinates; re-snap ETA course mile
+                        val snap = AddressImportEngine.snapPointToRoute(
+                            lat = spot.latitude,
+                            lng = spot.longitude,
+                            routePoints = current.routePoints
+                        )
+                        if (!snap.isFarFromCourse) {
+                            updates.add(
+                                MilepostRepository.SpotLocationUpdate(
+                                    spotId = spot.id,
+                                    latitude = spot.latitude,
+                                    longitude = spot.longitude,
+                                    distanceKm = snap.snappedDistanceKm.coerceIn(0.05, maxKm),
+                                    address = spot.address
+                                )
+                            )
+                        }
+                    } else if (current.routePoints.size >= 2) {
+                        // Course-mile cheer stop (e.g. "Mile 2.8"): re-pin onto updated route geometry
+                        val safeKm = spot.distanceKm.coerceIn(0.05, maxKm)
+                        val pt = ViewingSpotOptimizer.interpolatePointAtKm(current.routePoints, safeKm)
+                        updates.add(
+                            MilepostRepository.SpotLocationUpdate(
+                                spotId = spot.id,
+                                latitude = pt.lat,
+                                longitude = pt.lng,
+                                distanceKm = safeKm,
+                                address = ""
+                            )
+                        )
+                    }
+                }
+
+                if (updates.isEmpty()) {
+                    _snackbarMessage.value = "Could not refresh pin locations right now. Check connection."
+                } else {
+                    val saveRes = repository.updateSpotLocationsBatch(planId, updates)
+                    _snackbarMessage.value = saveRes.fold(
+                        onSuccess = {
+                            "Re-synced ${updates.size} stop pin${if (updates.size == 1) "" else "s"} to the updated course streets."
+                        },
+                        onFailure = { it.message ?: "Could not save refreshed pin locations." }
+                    )
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun replaceCourseWithImportedRoute(parsedCourse: ParsedGpxCourse) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (_isBusy.value || current.isFinished || !current.isOrganizer) return
+        if (parsedCourse.routePoints.size < 2) {
+            _snackbarMessage.value = "Imported route must contain at least 2 points."
+            return
+        }
+
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val routeRes = repository.updatePlanCourseRoute(
+                    planId = planId,
+                    routePoints = parsedCourse.routePoints,
+                    totalDistanceKm = parsedCourse.totalDistanceKm
+                )
+                if (routeRes.isFailure) {
+                    _snackbarMessage.value = routeRes.exceptionOrNull()?.message
+                        ?: "Could not save imported course route."
+                    return@launch
+                }
+
+                val newRoute = parsedCourse.routePoints
+                val maxKm = parsedCourse.totalDistanceKm.coerceAtLeast(1.0)
+                val addressRegex = Regex("^\\d+[a-zA-Z]?\\s+")
+                val updates = mutableListOf<MilepostRepository.SpotLocationUpdate>()
+
+                for (item in current.schedule) {
+                    if (item.isBreakStop) continue
+                    val spot = item.spot
+                    val isAddressOrParking = item.isParkingStop ||
+                        spot.address.isNotBlank() ||
+                        addressRegex.containsMatchIn(spot.name.trim())
+
+                    if (isAddressOrParking) {
+                        val snap = AddressImportEngine.snapPointToRoute(
+                            lat = spot.latitude,
+                            lng = spot.longitude,
+                            routePoints = newRoute
+                        )
+                        if (!snap.isFarFromCourse) {
+                            updates.add(
+                                MilepostRepository.SpotLocationUpdate(
+                                    spotId = spot.id,
+                                    latitude = spot.latitude,
+                                    longitude = spot.longitude,
+                                    distanceKm = snap.snappedDistanceKm.coerceIn(0.05, maxKm),
+                                    address = spot.address
+                                )
+                            )
+                        }
+                    } else {
+                        val safeKm = spot.distanceKm.coerceIn(0.05, maxKm)
+                        val pt = ViewingSpotOptimizer.interpolatePointAtKm(newRoute, safeKm)
+                        updates.add(
+                            MilepostRepository.SpotLocationUpdate(
+                                spotId = spot.id,
+                                latitude = pt.lat,
+                                longitude = pt.lng,
+                                distanceKm = safeKm,
+                                address = ""
+                            )
+                        )
+                    }
+                }
+
+                if (updates.isNotEmpty()) {
+                    repository.updateSpotLocationsBatch(planId, updates)
+                }
+
+                _snackbarMessage.value = if (updates.isNotEmpty()) {
+                    "Loaded official route (${newRoute.size} pts) and re-synced ${updates.size} stop pin${if (updates.size == 1) "" else "s"}!"
+                } else {
+                    "Loaded official route (${newRoute.size} pts)!"
+                }
             } finally {
                 _isBusy.value = false
             }
@@ -427,18 +712,14 @@ class RaceDayViewModel internal constructor(
         }
 
         val maxKm = current.plan.totalDistanceKm.coerceAtLeast(1.0)
-        val baseOrder = if (replaceExistingCheerAndParking) 0 else current.schedule.size
+        val existingKept = if (replaceExistingCheerAndParking) {
+            current.schedule.filter { it.isBreakStop }.map { it.spot }
+        } else {
+            current.schedule.map { it.spot }
+        }
+        val baseOrder = existingKept.size
         val builtSpots = ready.mapIndexed { idx, item ->
             val rawKm = (item.snappedDistanceKm ?: 0.5).coerceIn(0.05, maxKm)
-            // If a parking pin immediately precedes a cheer stop in the pasted list,
-            // keep it ordered ahead of that cheer stop even if it snapped slightly past it.
-            val nextCheer = ready.drop(idx + 1).firstOrNull { it.spotType == SpotType.CHEER }
-            val adjustedKm = if (item.spotType == SpotType.PARKING && nextCheer?.snappedDistanceKm != null) {
-                val nextKm = nextCheer.snappedDistanceKm.coerceIn(0.1, maxKm)
-                if (rawKm >= nextKm) (nextKm - 0.03).coerceAtLeast(0.05) else rawKm
-            } else {
-                rawKm
-            }
             val offMeters = item.offCourseMeters ?: 0.0
             val offRouteTip = if (offMeters >= 120.0) {
                 val distLabel = com.example.domain.RaceFormatters.formatDistanceValue(offMeters / 1000.0, current.plan.useMiles)
@@ -455,7 +736,7 @@ class RaceDayViewModel internal constructor(
             ViewingSpot(
                 orderIndex = (baseOrder + idx).coerceIn(0, 50),
                 name = item.name.trim().take(80).ifBlank { item.queryAddress.take(80) },
-                distanceKm = adjustedKm,
+                distanceKm = rawKm,
                 latitude = (item.latitude ?: 0.0).coerceIn(-90.0, 90.0),
                 longitude = (item.longitude ?: 0.0).coerceIn(-180.0, 180.0),
                 crowdNote = item.note.trim().take(200),
@@ -477,6 +758,9 @@ class RaceDayViewModel internal constructor(
         _isBusy.value = true
         viewModelScope.launch {
             try {
+                if (existingKept.isNotEmpty()) {
+                    repository.reorderSpots(planId, existingKept)
+                }
                 val res = repository.addSpotsBatch(
                     planId = planId,
                     newSpots = builtSpots,
@@ -509,10 +793,14 @@ class RaceDayViewModel internal constructor(
         _isBusy.value = true
         viewModelScope.launch {
             try {
+                val safeKm = candidate.distanceKm.coerceIn(0.1, current.plan.totalDistanceKm)
+                val existingOrdered = current.schedule.map { it.spot }
+                val targetIndex = autoInsertIndexForDistance(current.schedule, safeKm)
+                    .coerceIn(0, existingOrdered.size.coerceAtMost(50))
                 val newSpot = ViewingSpot(
-                    orderIndex = current.schedule.size,
+                    orderIndex = targetIndex,
                     name = candidate.name,
-                    distanceKm = candidate.distanceKm.coerceIn(0.1, current.plan.totalDistanceKm),
+                    distanceKm = safeKm,
                     latitude = candidate.latitude,
                     longitude = candidate.longitude,
                     crowdNote = candidate.crowdNote,
@@ -522,7 +810,7 @@ class RaceDayViewModel internal constructor(
                     congestionMinutes = 0,
                     spotType = SpotType.CHEER.name
                 )
-                val res = repository.addSpot(planId, newSpot)
+                val res = repository.insertSpotAt(planId, newSpot, existingOrdered, targetIndex)
                 _snackbarMessage.value = res.fold(
                     onSuccess = { "Added ${candidate.name} to your cheer plan." },
                     onFailure = { it.message ?: "Could not add suggested spot." }
@@ -548,7 +836,6 @@ class RaceDayViewModel internal constructor(
         val cheerSpots = current.schedule
             .filter { it.spot.isCheerStop() }
             .map { it.spot }
-            .sortedBy { it.distanceKm }
 
         val afterIndex = if (afterSpotId.isNullOrBlank()) -1 else cheerSpots.indexOfFirst { it.id == afterSpotId }
         val prevCheer = cheerSpots.getOrNull(afterIndex)
@@ -579,24 +866,42 @@ class RaceDayViewModel internal constructor(
 
         val resolvedLat = latitude ?: defaultPoint.lat
         val resolvedLng = longitude ?: defaultPoint.lng
+        val existingOrdered = current.schedule.map { it.spot }
+        val targetIndex = if (afterSpotId.isNullOrBlank()) {
+            0
+        } else {
+            val schedIdx = existingOrdered.indexOfFirst { it.id == afterSpotId }
+            if (schedIdx >= 0) schedIdx + 1 else existingOrdered.size
+        }.coerceIn(0, existingOrdered.size.coerceAtMost(50))
+
+        val breakSpot = ViewingSpot(
+            orderIndex = targetIndex,
+            name = name.trim().take(80).ifBlank { category.label },
+            distanceKm = anchorKm.coerceIn(0.0, 100.0),
+            latitude = resolvedLat.coerceIn(-90.0, 90.0),
+            longitude = resolvedLng.coerceIn(-180.0, 180.0),
+            crowdNote = note.trim().take(200),
+            transitTip = "Tap Navigate in Maps for directions to this ${category.label.lowercase()} stop.",
+            locked = true,
+            transitMinutes = 0,
+            congestionMinutes = 0,
+            spotType = SpotType.BREAK.name,
+            breakCategory = category.name,
+            plannedStayMinutes = plannedStayMinutes.coerceIn(5, 240),
+            plannedStartEpochMillis = plannedStartEpochMillis.coerceAtLeast(0L)
+        )
 
         _isBusy.value = true
         viewModelScope.launch {
             try {
-                val res = repository.addBreakStop(
+                val res = repository.insertSpotAt(
                     planId = planId,
-                    name = name,
-                    category = category,
-                    anchorDistanceKm = anchorKm,
-                    latitude = resolvedLat,
-                    longitude = resolvedLng,
-                    plannedStayMinutes = plannedStayMinutes,
-                    plannedStartEpochMillis = plannedStartEpochMillis,
-                    note = note,
-                    orderIndex = current.schedule.size
+                    spot = breakSpot,
+                    existingOrderedSpots = existingOrdered,
+                    insertIndex = targetIndex
                 )
                 _snackbarMessage.value = res.fold(
-                    onSuccess = { "Added ${name.trim().ifBlank { category.label }} break to the itinerary." },
+                    onSuccess = { "Added ${breakSpot.name} break at stop #${targetIndex + 1}." },
                     onFailure = { it.message ?: "Could not add break stop." }
                 )
             } finally {

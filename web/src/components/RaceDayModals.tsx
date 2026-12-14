@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Share2, Sparkles, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Route, Share2, Sparkles, Upload, X } from 'lucide-react';
 import {
   CheerPlan,
   ComputedSpotSchedule,
@@ -22,6 +22,7 @@ import {
   interpolatePointAtKm,
   projectedFinishClockTime,
 } from '../domain/paceEngine';
+import { ParsedRouteCourse, parseRouteXml } from '../domain/routeParser';
 
 interface ModalShellProps {
   title: string;
@@ -536,7 +537,9 @@ export const ReoptimizeModal: React.FC<ReoptimizeModalProps> = ({
 interface EditPlanDetailsModalProps {
   plan: CheerPlan;
   isOrganizer: boolean;
+  currentRoutePointCount?: number;
   onClose: () => void;
+  onReplaceCourseRoute?: (course: ParsedRouteCourse) => Promise<void>;
   onSave: (args: {
     raceName: string;
     runnerName: string;
@@ -570,7 +573,9 @@ function parseTimeInput(value: string): { hour: number; minute: number } | null 
 export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
   plan,
   isOrganizer,
+  currentRoutePointCount = 0,
   onClose,
+  onReplaceCourseRoute,
   onSave,
 }) => {
   const [raceName, setRaceName] = useState(plan.raceName);
@@ -596,6 +601,38 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [parsedRoute, setParsedRoute] = useState<ParsedRouteCourse | null>(null);
+  const [routeImportError, setRouteImportError] = useState<string | null>(null);
+  const [applyingRoute, setApplyingRoute] = useState(false);
+
+  const handleRouteFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRouteImportError(null);
+    setParsedRoute(null);
+    try {
+      const text = await file.text();
+      const parsed = parseRouteXml(text, file.name.replace(/\.(gpx|kml|xml)$/i, ''), 240);
+      setParsedRoute(parsed);
+    } catch (err) {
+      setRouteImportError((err as Error)?.message || 'Could not parse the selected GPX/KML file.');
+    }
+  };
+
+  const handleApplyOfficialRoute = async () => {
+    if (!parsedRoute || !onReplaceCourseRoute || applyingRoute) return;
+    setApplyingRoute(true);
+    setRouteImportError(null);
+    try {
+      await onReplaceCourseRoute(parsedRoute);
+      onClose();
+    } catch (err) {
+      setRouteImportError((err as Error)?.message || 'Could not save imported course route.');
+    } finally {
+      setApplyingRoute(false);
+    }
+  };
 
   const parsedWaveMs = plan.startTimeSetBySplit
     ? plan.waveStartEpochMillis
@@ -924,6 +961,67 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
                 </div>
               )}
             </div>
+
+            {onReplaceCourseRoute ? (
+              <div className="space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <Route className="mt-0.5 h-4 w-4 shrink-0 text-[var(--primary)]" />
+                    <div>
+                      <div className="editorial-kicker text-[var(--primary)]">Official Course Route</div>
+                      <div className="font-mono-num text-xs font-semibold text-[var(--foreground)]">
+                        {plan.courseSource === 'GPX' ? 'Custom GPX/KML' : 'Built-in Preset'} ·{' '}
+                        {formatDistance(plan.totalDistanceKm, useMiles)}
+                        {currentRoutePointCount > 0 ? ` · ${currentRoutePointCount} pts` : ''}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--muted)]">
+                  Import your race&apos;s official <code>.gpx</code> or <code>.kml</code> file for exact
+                  certified street-level mile markers. Existing crew and stops auto re-sync.
+                </p>
+                <label className="flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--foreground)] transition hover:border-[var(--primary)]">
+                  <Upload className="h-4 w-4 text-[var(--primary)]" />
+                  <span>Choose Official .GPX or .KML File</span>
+                  <input
+                    type="file"
+                    accept=".gpx,.kml,.xml,application/gpx+xml,application/vnd.google-earth.kml+xml"
+                    onChange={(e) => void handleRouteFilePicked(e)}
+                    className="hidden"
+                  />
+                </label>
+
+                {routeImportError ? (
+                  <p className="rounded-xl bg-[var(--destructive-container)] px-3 py-2 text-xs text-[var(--on-destructive-container)]">
+                    {routeImportError}
+                  </p>
+                ) : null}
+
+                {parsedRoute ? (
+                  <div className="space-y-2 rounded-xl border border-[var(--secondary)]/40 bg-[var(--secondary-container)] p-3 text-[var(--on-secondary-container)]">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--secondary)]" />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold">{parsedRoute.name}</div>
+                        <div className="font-mono-num text-[11px] opacity-90">
+                          {formatDistance(parsedRoute.totalDistanceKm, useMiles)} ·{' '}
+                          {parsedRoute.routePoints.length} street points ready
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={applyingRoute}
+                      onClick={() => void handleApplyOfficialRoute()}
+                      className="min-h-[42px] w-full rounded-xl bg-[var(--primary)] px-3 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {applyingRoute ? 'Applying Official Route…' : 'Apply Official Route & Re-sync Pins'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </>
         ) : null}
 

@@ -70,7 +70,7 @@ service cloud.firestore {
         data.raceStatus in ['PLANNED', 'LIVE', 'FINISHED'] &&
         (!('routePoints' in data) || (
           data.routePoints is list &&
-          data.routePoints.size() <= 120 &&
+          data.routePoints.size() <= 300 &&
           (data.routePoints.size() == 0 || data.routePoints[0] is map)
         )) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -141,9 +141,6 @@ service cloud.firestore {
         isValidCheerPlan(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().shareCode == existing().shareCode &&
-        incoming().courseSource == existing().courseSource &&
-        incoming().presetCourseId == existing().presetCourseId &&
-        incoming().totalDistanceKm == existing().totalDistanceKm &&
         // A start recorded with a split can only be set by the backend.
         incoming().get('startTimeSetBySplit', false) == existing().get('startTimeSetBySplit', false) &&
         (!existing().get('startTimeSetBySplit', false) || (
@@ -153,20 +150,24 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt && (
           (
             existing().raceStatus != 'FINISHED' && (
-              // Action 1: Organizer updates plan configuration or status
+              // Action 1: Organizer updates plan configuration, status, or imports an official GPX/KML course route
               (
                 request.auth.uid == existing().ownerId &&
                 incoming().memberUids == existing().memberUids &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'raceName', 'runnerName', 'runnerBib', 'waveStartEpochMillis',
                   'targetPaceSecPerKm', 'travelMode', 'trafficLevel',
-                  'arrivalBufferMinutes', 'useMiles', 'raceStatus', 'routePoints', 'updatedAt'
+                  'arrivalBufferMinutes', 'useMiles', 'raceStatus',
+                  'courseSource', 'presetCourseId', 'totalDistanceKm', 'routePoints', 'updatedAt'
                 ])
               ) ||
               // Action 2: Crew member updates race status or wave start on race morning
               (
                 request.auth.uid in existing().memberUids &&
                 incoming().memberUids == existing().memberUids &&
+                incoming().courseSource == existing().courseSource &&
+                incoming().presetCourseId == existing().presetCourseId &&
+                incoming().totalDistanceKm == existing().totalDistanceKm &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'raceStatus', 'waveStartEpochMillis', 'travelMode', 'trafficLevel',
                   'arrivalBufferMinutes', 'updatedAt'
@@ -176,6 +177,9 @@ service cloud.firestore {
               (
                 request.auth.uid in existing().memberUids &&
                 request.auth.uid != existing().ownerId &&
+                incoming().courseSource == existing().courseSource &&
+                incoming().presetCourseId == existing().presetCourseId &&
+                incoming().totalDistanceKm == existing().totalDistanceKm &&
                 incoming().memberUids == existing().memberUids.removeAll([request.auth.uid]) &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
               )
@@ -186,6 +190,9 @@ service cloud.firestore {
             existing().raceStatus == 'FINISHED' &&
             request.auth.uid in existing().memberUids &&
             incoming().memberUids == existing().memberUids &&
+            incoming().courseSource == existing().courseSource &&
+            incoming().presetCourseId == existing().presetCourseId &&
+            incoming().totalDistanceKm == existing().totalDistanceKm &&
             incoming().raceStatus == 'LIVE' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['raceStatus', 'updatedAt'])
           )

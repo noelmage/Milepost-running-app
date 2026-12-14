@@ -260,7 +260,7 @@ object PaceProjectionEngine {
         skippedSpotIds: Set<String> = emptySet(),
         crew: List<CrewMember> = emptyList()
     ): List<ComputedSpotSchedule> {
-        val sortedSpots = spots.sortedWith(compareBy<ViewingSpot> { it.distanceKm }.thenBy { it.orderIndex })
+        val sortedSpots = spots.sortedWith(compareBy<ViewingSpot> { it.orderIndex }.thenBy { it.distanceKm })
         val validSplits = splits.filter { it.distanceKm > 0.0 }.sortedWith(splitOrder)
         val latestSplit = validSplits.lastOrNull()
         val projectedPace = computeProjectedPaceSecPerKm(plan.targetPaceSecPerKm, validSplits)

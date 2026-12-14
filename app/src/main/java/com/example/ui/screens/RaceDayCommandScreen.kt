@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -42,10 +43,13 @@ import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +98,7 @@ import com.example.alerts.AlertsSyncSummary
 import com.example.alerts.SpottingAlertsManager
 import com.example.data.MajorRoadsRepository
 import com.example.data.OfflineReadinessManager
+import com.example.domain.AddressImportEngine
 import com.example.domain.ComputedSpotSchedule
 import com.example.domain.CrewMember
 import com.example.domain.CrewRole
@@ -494,6 +499,10 @@ fun RaceDayCommandScreen(
                                                             showAddSpotSheet = true
                                                         },
                                                         onRemoveSpot = viewModel::removeSpot,
+                                                        onMoveSpot = viewModel::moveSpot,
+                                                        onResetOrderByMile = viewModel::resetOrderByCourseMile,
+                                                        onRefreshAddressPins = { viewModel.refreshAddressPinLocations(context) },
+                                                        onOpenEditDetails = { showEditDetailsSheet = true },
                                                         onEditBreakTime = { editingBreakTimeItem = it },
                                                         onCheckInSpot = viewModel::toggleItineraryCheckIn,
                                                         onToggleSkipSpot = viewModel::toggleSkipSpot,
@@ -562,6 +571,10 @@ fun RaceDayCommandScreen(
                                                     showAddSpotSheet = true
                                                 },
                                                 onRemoveSpot = viewModel::removeSpot,
+                                                onMoveSpot = viewModel::moveSpot,
+                                                onResetOrderByMile = viewModel::resetOrderByCourseMile,
+                                                onRefreshAddressPins = { viewModel.refreshAddressPinLocations(context) },
+                                                onOpenEditDetails = { showEditDetailsSheet = true },
                                                 onEditBreakTime = { editingBreakTimeItem = it },
                                                 onCheckInSpot = viewModel::toggleItineraryCheckIn,
                                                 onToggleSkipSpot = viewModel::toggleSkipSpot,
@@ -674,17 +687,17 @@ fun RaceDayCommandScreen(
                 droppedSpotPinPoint = null
                 viewModel.addSuggestedSpot(candidate)
             },
-            onAddCustomSpot = { name, km, crowd, transit ->
+            onAddCustomSpot = { name, km, crowd, transit, insertIndex ->
                 showAddSpotSheet = false
                 droppedSpotDistanceKm = null
                 droppedSpotPinPoint = null
-                viewModel.addCustomSpot(name, km, crowd, transit)
+                viewModel.addCustomSpot(name, km, crowd, transit, insertIndex)
             },
-            onAddAddressSpot = { name, address, km, lat, lng, type, note, tip ->
+            onAddAddressSpot = { name, address, km, lat, lng, type, note, tip, insertIndex ->
                 showAddSpotSheet = false
                 droppedSpotDistanceKm = null
                 droppedSpotPinPoint = null
-                viewModel.addAddressSpot(name, address, km, lat, lng, type, note, tip)
+                viewModel.addAddressSpot(name, address, km, lat, lng, type, note, tip, insertIndex)
             },
             onImportBulkStops = { items, replaceExisting ->
                 showAddSpotSheet = false
@@ -722,7 +735,16 @@ fun RaceDayCommandScreen(
         EditPlanDetailsSheet(
             plan = bundle.plan,
             isOrganizer = bundle.isOrganizer,
+            currentRoutePointCount = bundle.routePoints.size,
             onDismiss = { showEditDetailsSheet = false },
+            onReplaceCourseRoute = if (bundle.isOrganizer && !bundle.isFinished) {
+                { parsedCourse ->
+                    showEditDetailsSheet = false
+                    viewModel.replaceCourseWithImportedRoute(parsedCourse)
+                }
+            } else {
+                null
+            },
             onSave = { raceName, runnerName, runnerBib, waveStartEpochMillis, targetPaceSecPerKm, useMiles ->
                 showEditDetailsSheet = false
                 viewModel.updatePlanDetails(
@@ -777,6 +799,10 @@ private fun ItineraryPane(
     onOpenAddParking: () -> Unit,
     onOpenAddBreak: () -> Unit,
     onRemoveSpot: (String) -> Unit,
+    onMoveSpot: (spotId: String, delta: Int) -> Unit,
+    onResetOrderByMile: () -> Unit,
+    onRefreshAddressPins: () -> Unit,
+    onOpenEditDetails: () -> Unit,
     onEditBreakTime: (ComputedSpotSchedule) -> Unit,
     onCheckInSpot: (spotId: String, spotName: String, undo: Boolean) -> Unit,
     onToggleSkipSpot: (String) -> Unit,
@@ -786,9 +812,21 @@ private fun ItineraryPane(
     val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.3f
     val parkingAccent = if (isDark) ParkingBlueDark else ParkingBlueLight
+    var isReordering by remember { mutableStateOf(false) }
+    LaunchedEffect(bundle.isFinished, bundle.schedule.size) {
+        if (bundle.isFinished || bundle.schedule.size < 2) {
+            isReordering = false
+        }
+    }
     val cheerCount = remember(bundle.schedule) { bundle.schedule.count { it.spot.isCheerStop() } }
     val parkingCount = remember(bundle.schedule) { bundle.schedule.count { it.isParkingStop } }
     val breakCount = remember(bundle.schedule) { bundle.schedule.count { it.isBreakStop } }
+    val stalePinCount = remember(bundle.schedule, bundle.routePoints) {
+        AddressImportEngine.countStalePins(
+            spots = bundle.schedule.map { it.spot },
+            routePoints = bundle.routePoints
+        )
+    }
     val cheerIndexById = remember(bundle.schedule) {
         var idx = 0
         bundle.schedule.associate { item ->
@@ -850,6 +888,18 @@ private fun ItineraryPane(
                 }
                 if (!bundle.isFinished) {
                     Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        if (bundle.schedule.isNotEmpty()) {
+                            IconButton(
+                                onClick = { isReordering = !isReordering },
+                                modifier = Modifier.testTag("toggle_reorder_spots_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isReordering) Icons.Filled.Check else Icons.Filled.SwapVert,
+                                    contentDescription = if (isReordering) "Done reordering stops" else "Reorder itinerary stops",
+                                    tint = if (isReordering) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onOpenAddParking,
                             modifier = Modifier.testTag("add_parking_stop_button")
@@ -878,6 +928,150 @@ private fun ItineraryPane(
                         }
                         IconButton(onClick = onOpenReoptimize) {
                             Icon(Icons.Filled.Tune, contentDescription = "Re-optimize viewing spots")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isReordering && !bundle.isFinished) {
+            val hasSyncableStops = bundle.schedule.any { !it.isBreakStop }
+            item(key = "reorder_mode_banner") {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "REORDER ITINERARY",
+                                    style = MilepostTextStyles.EditorialKicker,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Use arrows on any card to move it",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                            TextButton(
+                                onClick = { isReordering = false },
+                                modifier = Modifier.testTag("done_reordering_button")
+                            ) {
+                                Text("Done")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TextButton(
+                                onClick = onResetOrderByMile,
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("sort_by_mile_button")
+                            ) {
+                                Text("Sort by ${if (bundle.plan.useMiles) "Mile" else "Km"}")
+                            }
+                            if (hasSyncableStops) {
+                                TextButton(
+                                    onClick = onRefreshAddressPins,
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("refresh_address_pins_button")
+                                ) {
+                                    Text("Re-sync Pins")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (stalePinCount > 0 && !bundle.isFinished) {
+            item(key = "stale_pins_sync_banner") {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "COURSE PINS OUT OF SYNC",
+                                    style = MilepostTextStyles.EditorialKicker,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "$stalePinCount saved stop pin${if (stalePinCount == 1) "" else "s"} still use older coordinates from before the course update.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onRefreshAddressPins,
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("stale_pins_resync_now_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isBusy) "Re-syncing…" else "Re-sync Pins Now")
+                            }
+                            if (bundle.isOrganizer) {
+                                OutlinedButton(
+                                    onClick = onOpenEditDetails,
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("stale_pins_import_gpx_button")
+                                ) {
+                                    Text("Import GPX/KML")
+                                }
+                            }
                         }
                     }
                 }
@@ -924,7 +1118,12 @@ private fun ItineraryPane(
                 onJustPassed = { onJustPassedSpot(item) },
                 onUndoSplit = { matchingSplit?.let { onDeleteSplit(it.id) } },
                 onEditBreakTime = { onEditBreakTime(item) },
-                onRemove = { onRemoveSpot(item.spot.id) }
+                onRemove = { onRemoveSpot(item.spot.id) },
+                reorderMode = isReordering && !bundle.isFinished,
+                schedulePosition = idx,
+                totalStopsCount = bundle.schedule.size,
+                onMoveUp = { onMoveSpot(item.spot.id, -1) },
+                onMoveDown = { onMoveSpot(item.spot.id, 1) }
             )
         }
 

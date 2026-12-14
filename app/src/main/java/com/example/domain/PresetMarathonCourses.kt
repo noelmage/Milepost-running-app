@@ -237,37 +237,111 @@ object PresetMarathonCourses {
         totalDistanceKm = 42.195,
         routePoints = buildRoute(
             listOf(
-                34.7267 to -86.5906, // Von Braun Center Start (Monroe St)
-                34.7305 to -86.5861, // Downtown Courthouse Square
-                34.7252 to -86.5785, // Historic Twickenham District
-                34.7365 to -86.5675, // Five Points / Pratt Ave
-                34.7485 to -86.5645, // Monte Sano Foothills Loop
-                34.7420 to -86.5800, // Oakwood / Meridian St
-                34.7285 to -86.5895, // Downtown Halfway / VBC Pass-Through
-                34.7220 to -86.6055, // Campus 805 / Clinton Ave
-                34.7245 to -86.6155, // Stovehouse / Governors West
-                34.7215 to -86.6345, // Holmes Ave / Research Park Approach
+                // Start: Monroe St SW outside Von Braun Center (0.0 mi)
+                34.7267 to -86.5906,
+                // Downtown Courthouse Square & Madison St SE
+                34.7290 to -86.5915,
+                34.7306 to -86.5861,
+                34.7296 to -86.5844,
+                34.7271 to -86.5838, // 508 Madison St SE
+                34.7244 to -86.5832, // Madison & Williams Ave SE
+                // Historic Twickenham & Medical District southern loop
+                34.7252 to -86.5785, // Adams St SE
+                34.7205 to -86.5780, // Adams & Governors Dr SE
+                34.7155 to -86.5776, // Whitesburg Dr SE / Medical District
+                34.7108 to -86.5775, // Medical District south (Longwood Dr)
+                34.7108 to -86.5834, // Gallatin St SW / Lowe Ave
+                34.7168 to -86.5832, // Gallatin St northbound
+                34.7222 to -86.5828, // Franklin / Madison northbound
+                34.7255 to -86.5808, // Eustis Ave SE / Franklin St
+                34.7282 to -86.5785, // Eustis Ave SE eastbound
+                34.7272 to -86.5742, // California St & McClung Ave SE
+                // McClung Ave SE -> Blossomwood -> Maple Hill Cemetery -> Monte Sano foothills
+                34.7291 to -86.5685, // McClung Ave SE Historic Corridor
+                34.7299 to -86.5634, // 1413 McClung Ave SE (Cornerstone)
+                34.7308 to -86.5565, // Hermitage / Blossomwood east
+                34.7262 to -86.5542, // Maple Hill Cemetery south
+                34.7218 to -86.5480, // Governors / Monte Sano foothills south
+                34.7268 to -86.5418, // Toll Gate / Monte Sano foothills east
+                34.7335 to -86.5418, // Bankhead Pkwy foothills northbound
+                34.7395 to -86.5458, // Blossomwood north foothills
+                34.7440 to -86.5502, // Oak Park approach
+                34.7484 to -86.5507, // 2250 Oakwood Ave NE (Oak Park)
+                // Oakwood Ave NE -> Chapman / Gladstone / Five Points loops
+                34.7494 to -86.5585, // Oakwood Ave NE westbound
+                34.7501 to -86.5665, // Oakwood Ave NE (Five Points North)
+                34.7568 to -86.5665, // Chapman Ave / Gladstone north
+                34.7570 to -86.5772, // Gladstone west to Andrew Jackson Way
+                34.7505 to -86.5770, // Andrew Jackson Way & Oakwood Ave
+                34.7458 to -86.5760, // Andrew Jackson Way southbound
+                34.7458 to -86.5695, // Wellman Ave NE eastbound
+                34.7412 to -86.5695, // Five Points east loop
+                34.7412 to -86.5754, // Five Points / Pratt Ave NE east
+                34.7393 to -86.5785, // Pratt Ave NE westbound
+                34.7391 to -86.5824, // 401 Pratt Ave NE (Stella at Five Points)
+                // Old Town -> Veterans Park -> Huntsville Depot -> Monroe & Holmes (Mile 14.1)
+                34.7386 to -86.5842, // Pratt Ave & Meridian St
+                34.7362 to -86.5808, // Old Town / Walker Ave NE
+                34.7362 to -86.5764, // Old Town east loop (Walker / Russell)
+                34.7326 to -86.5768, // Randolph Ave NE east
+                34.7322 to -86.5818, // Randolph Ave / Lincoln St NE
+                34.7316 to -86.5842, // Veterans Park / Meridian St
+                34.7338 to -86.5846, // Huntsville Depot Museum
+                34.7334 to -86.5878, // Holmes Ave NE westbound
+                34.73328 to -86.59032, // Monroe St NW & Holmes Ave NW (PCM5+8V8 / Mile 14.1)
+                // West on Holmes Ave NW -> Hall Ave / Clinton Ave W -> Campus 805 -> Stovehouse
+                34.7322 to -86.5965, // Holmes Ave NW west of Memorial Pkwy
+                34.7302 to -86.6022, // Holmes Ave NW & Hall Ave NW
+                34.7246 to -86.6020, // Clinton Ave W / Campus 805
+                34.7224 to -86.6068, // Campus 805 -> Governors Dr SW
+                34.72115 to -86.6134, // 3414 Governors Dr SW (Stovehouse)
+                // West along Governors Dr SW / Holmes Ave NW / UAH -> Technology Dr -> Space & Rocket Center
+                34.7213 to -86.6205, // Governors Dr SW westbound
+                34.7226 to -86.6285, // Jordan Ln & Holmes Ave NW
+                34.7258 to -86.6368, // UAH Campus / Holmes Ave NW
+                34.7284 to -86.6428, // UAH North / Ben Graves Dr
+                34.7226 to -86.6442, // UAH / Sparkman Dr southbound
+                34.7186 to -86.6430, // Sparkman Dr & Technology Dr approach
+                34.7142 to -86.6495, // Tranquility Base
                 34.7114 to -86.6540, // U.S. Space & Rocket Center (Saturn V)
-                34.7061 to -86.6335, // Huntsville Botanical Garden
-                34.7095 to -86.6180, // Bob Wallace / Merrimack Park
-                34.7185 to -86.6045, // Triana Blvd / Lowe Mill Area
-                34.7294 to -86.5882, // Big Spring Park Final 3/4 Mile
+                34.7088 to -86.6584, // Space Shuttle / West Space Center loop
+                34.7052 to -86.6542, // Aviation Challenge west
+                34.7034 to -86.6482, // Aviation Challenge south
+                // Huntsville Botanical Garden loop
+                34.7052 to -86.6430, // Botanical Garden west entry
+                34.7098 to -86.6392, // Botanical Garden north trail
+                34.7102 to -86.6316, // Botanical Garden east loop
+                34.7054 to -86.6316, // Botanical Garden south loop
+                34.7042 to -86.6380, // Botanical Garden return
+                34.7088 to -86.6275, // Bob Wallace Ave SW eastbound
+                // Bob Wallace Ave SW -> Patton Rd -> Jordan Ln SW -> Triana -> Lowe Mill -> St Clair -> Finish
+                34.7095 to -86.6180, // Bob Wallace Ave & Merrimack
+                34.7082 to -86.6115, // Bob Wallace Ave & Patton Rd
+                34.7075 to -86.6062, // 2305 Jordan Lane SW & Bob Wallace
+                34.7116 to -86.6012, // Triana Blvd northbound
+                34.7157 to -86.5971, // Lowe Mill / Triana Blvd & Seminole Dr
+                34.7198 to -86.5934, // Triana / Governors approach
+                34.7222 to -86.5896, // 682 St Clair Ave SW / Library corridor
+                34.7266 to -86.5886, // Big Spring Park south entry
+                34.7294 to -86.5882, // Big Spring Park lagoon east
+                34.7294 to -86.5905, // Big Spring Park / Church St
+                34.7276 to -86.5904, // Monroe St final stretch
                 34.7262 to -86.5912  // Von Braun Center South Hall Indoor Finish
             )
         ),
         candidateSpots = listOf(
-            CandidateSpot("Downtown Courthouse Square", 4.5, 34.7305, -86.5861, "Historic brick square — great morning coffee shops and easy walk from VBC.", "3-minute walk east from Von Braun Center parking decks.", 1.15),
-            CandidateSpot("Twickenham & Five Points", 9.6, 34.7345, -86.5700, "Tree-lined historic district with relaxed neighborhood curb viewing.", "Short drive or bike east via Pratt Ave before roads tighten.", 1.15),
-            CandidateSpot("Monte Sano Foothills", 13.8, 34.7485, -86.5645, "Quiet scenic foothill stretch — far less crowded with easy neighborhood parking.", "Park near Bankhead Pkwy side streets.", 1.05),
-            CandidateSpot("Oakwood & Meridian St", 17.6, 34.7420, -86.5800, "Wide straightaway heading back downtown; great spot to avoid VBC congestion.", "Easy access from I-565 Exit 19C / Meridian St.", 1.1),
-            CandidateSpot("Downtown / VBC Halfway", 21.1, 34.7285, -86.5895, "Huge double-viewing hub! Cheer at Mile 13.1 right beside VBC & Big Spring Park.", "Park once at VBC South Hall / Clinton Ave Garage for start, halfway & finish.", 1.45),
-            CandidateSpot("Campus 805 & Stovehouse", 24.4, 34.7232, -86.6105, "Lively patio district on wide Clinton/Governors corridor with easy parking.", "Drive west on Governors Dr or park in Stovehouse lot off Governors.", 1.3),
-            CandidateSpot("Holmes Ave & UAH", 26.8, 34.7215, -86.6345, "Spacious university stretch before the rocket center — easy parking off Sparkman.", "Park in campus peripheral lots along Holmes Ave.", 1.1),
-            CandidateSpot("U.S. Space & Rocket Center", 28.8, 34.7114, -86.6540, "Signature Saturn V rocket backdrop — unbeatable race-day photo spot!", "Access via I-565 Exit 15 (Sparkman / Space & Rocket Center parking).", 1.45),
-            CandidateSpot("Huntsville Botanical Garden", 31.8, 34.7061, -86.6335, "Crucial Mile 19–20 boost through the rolling garden hills when runners dig deep.", "5-min drive east from Space & Rocket Center off Bob Wallace Ave.", 1.35),
-            CandidateSpot("Merrimack Park & Bob Wallace", 35.2, 34.7095, -86.6180, "Open soccer-field roadside — calm late-race cheer spot with easy parking.", "Park at Merrimack Park lot off Triana Blvd.", 1.15),
-            CandidateSpot("Lowe Mill / Triana Blvd", 38.0, 34.7185, -86.6045, "Artsy neighborhood Mile 23.5 boost just 5 minutes from the finish.", "Park in Lowe Mill lot on Seminole Dr.", 1.2),
-            CandidateSpot("Big Spring Park", 41.0, 34.7294, -86.5882, "Scenic final 3/4 mile around the lagoon before heading inside the arena.", "2-minute walk north from Von Braun Center South Hall.", 1.35),
+            CandidateSpot("Downtown Courthouse & Madison St", 1.3, 34.7271, -86.5838, "Historic brick square and Madison St — great morning coffee shops and easy walk from VBC.", "3-minute walk east from Von Braun Center parking decks.", 1.15),
+            CandidateSpot("McClung Ave & Blossomwood", 7.7, 34.7299, -86.5634, "Tree-lined historic district with relaxed neighborhood curb viewing.", "Easy neighborhood side-street parking east of California St.", 1.15),
+            CandidateSpot("Oakwood Ave & Oak Park", 13.1, 34.7484, -86.5507, "Quiet scenic foothill stretch by Oak Park — far less crowded with open curb space.", "Park along Oak Park side streets off Oakwood Ave NE.", 1.1),
+            CandidateSpot("Five Points & Pratt Ave", 19.9, 34.7391, -86.5824, "Lively Five Points stretch heading west toward Old Town and the Huntsville Depot.", "Easy access from I-565 Exit 19C / Meridian St.", 1.15),
+            CandidateSpot("Monroe St & Holmes Ave (Mile 14.1)", 22.7, 34.73328, -86.59032, "Prime downtown transition right as runners turn west onto Holmes Ave toward Campus 805.", "Park once at VBC / Clinton Ave Garage for start, Mile 14 & finish.", 1.45),
+            CandidateSpot("Campus 805 & Stovehouse", 25.8, 34.72115, -86.6134, "Lively patio district on Governors Dr SW with great coffee, food, and parking.", "Drive west on Governors Dr or park in Stovehouse lot.", 1.35),
+            CandidateSpot("Holmes Ave & UAH", 28.5, 34.7258, -86.6368, "Spacious university stretch before the rocket center — easy parking off Sparkman.", "Park in campus peripheral lots along Holmes Ave or Technology Dr.", 1.1),
+            CandidateSpot("U.S. Space & Rocket Center", 31.4, 34.7114, -86.6540, "Signature Saturn V rocket backdrop — unbeatable race-day photo spot!", "Access via I-565 Exit 15 (Sparkman / Space & Rocket Center parking).", 1.45),
+            CandidateSpot("Huntsville Botanical Garden", 34.1, 34.7098, -86.6392, "Crucial Mile 21 boost through the rolling garden hills when runners dig deep.", "5-min drive east from Space & Rocket Center off Bob Wallace Ave.", 1.35),
+            CandidateSpot("Bob Wallace & Jordan Ln", 38.5, 34.7075, -86.6062, "Open commercial corridor with easy parking lots for a quick late-race cheer.", "Park near Jordan Ln SW & Bob Wallace Ave lots.", 1.2),
+            CandidateSpot("Lowe Mill / Triana Blvd", 39.7, 34.7157, -86.5971, "Artsy neighborhood Mile 24.7 boost just 5 minutes from the finish.", "Park in Lowe Mill lot on Seminole Dr.", 1.2),
+            CandidateSpot("Big Spring Park", 41.7, 34.7294, -86.5882, "Scenic final half-mile around the lagoon before heading inside the arena.", "Walk north from VBC South Hall or St Clair Ave parking.", 1.35),
             CandidateSpot("VBC South Hall Indoor Finish", 42.1, 34.7262, -86.5912, "Warm indoor finish hall with jumbotrons, announcers, and electric crowd energy!", "Enter Von Braun Center South Hall spectator entrance off Monroe St.", 1.4)
         )
     )

@@ -439,7 +439,7 @@ fun AddStopHubSheet(
     initialPinPoint: RoutePoint? = null,
     onDismiss: () -> Unit,
     onAddSuggestedSpot: (CandidateSpot) -> Unit,
-    onAddCustomSpot: (name: String, distanceKm: Double, crowdNote: String, transitTip: String) -> Unit,
+    onAddCustomSpot: (name: String, distanceKm: Double, crowdNote: String, transitTip: String, insertIndex: Int?) -> Unit,
     onAddAddressSpot: (
         name: String,
         address: String,
@@ -448,7 +448,8 @@ fun AddStopHubSheet(
         longitude: Double,
         spotType: SpotType,
         crowdNote: String,
-        transitTip: String
+        transitTip: String,
+        insertIndex: Int?
     ) -> Unit,
     onImportBulkStops: (items: List<BulkAddressPreviewItem>, replaceExisting: Boolean) -> Unit,
     onAddBreakStop: (

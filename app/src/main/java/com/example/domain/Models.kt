@@ -192,6 +192,11 @@ data class CheerPlan(
     fun parsedRaceStatus(): RaceStatus = RaceStatus.fromWire(raceStatus)
 
     fun resolvedRoutePoints(): List<RoutePoint> {
+        if (parsedCourseSource() == CourseSource.PRESET && presetCourseId.isNotBlank()) {
+            PresetMarathonCourses.findById(presetCourseId)?.routePoints?.let { presetPoints ->
+                if (presetPoints.size >= 2) return presetPoints
+            }
+        }
         val fromDoc = routePoints.mapNotNull { RoutePoint.fromMap(it) }
         if (fromDoc.size >= 2) return fromDoc
         return PresetMarathonCourses.findById(presetCourseId)?.routePoints

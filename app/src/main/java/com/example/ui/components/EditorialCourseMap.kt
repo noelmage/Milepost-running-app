@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MajorRoadsRepository
 import com.example.data.MajorRoadsState
+import com.example.domain.AddressImportEngine
 import com.example.domain.FeasibilityRating
 import com.example.domain.RoutePoint
 import com.example.domain.ViewingSpot
@@ -207,7 +208,8 @@ fun EditorialCourseMap(
             trunkCasing = colorScheme.outline.copy(alpha = 0.58f),
             primaryCore = colorScheme.surface.copy(alpha = 0.94f),
             primaryCasing = colorScheme.outline.copy(alpha = 0.52f),
-            secondaryStroke = colorScheme.outline.copy(alpha = 0.40f),
+            secondaryStroke = colorScheme.outline.copy(alpha = 0.42f),
+            tertiaryStroke = colorScheme.outline.copy(alpha = 0.25f),
             shieldFill = colorScheme.surface,
             shieldBorder = colorScheme.outline,
             shieldText = colorScheme.onSurface,
@@ -493,6 +495,19 @@ fun EditorialCourseMap(
                                 }
                             }
 
+                            // Subtle dotted tether lines from off-course address/parking pins (>=60m) to their snapped course anchor
+                            val pinTethers = buildList {
+                                for ((pin, pos) in pinPositions) {
+                                    if (pin.isSkipped || pin.isBreakStop) continue
+                                    val snap = AddressImportEngine.snapPointToRoute(pin.latitude, pin.longitude, routePoints)
+                                    if (snap.offCourseMeters >= 60.0) {
+                                        val anchorOffset = project(snap.snappedLat, snap.snappedLng)
+                                        val tetherColor = if (pin.isParkingStop) parkingColor else routeColor
+                                        add(Triple(pos, anchorOffset, tetherColor))
+                                    }
+                                }
+                            }
+
                             onDrawBehind {
                                 drawGraticule(gridColor)
 
@@ -530,6 +545,20 @@ fun EditorialCourseMap(
                                         color = arcColor.copy(alpha = 0.72f),
                                         style = Stroke(width = 3.5f, pathEffect = dashEffect, cap = StrokeCap.Round)
                                     )
+                                }
+
+                                // Off-course pin-to-route tether lines + anchor dots on the course
+                                for ((pinPos, anchorPos, tetherColor) in pinTethers) {
+                                    drawLine(
+                                        color = tetherColor.copy(alpha = 0.72f),
+                                        start = pinPos,
+                                        end = anchorPos,
+                                        strokeWidth = 3f,
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f),
+                                        cap = StrokeCap.Round
+                                    )
+                                    drawCircle(color = cardBg, radius = 6.5f, center = anchorPos)
+                                    drawCircle(color = tetherColor, radius = 4f, center = anchorPos)
                                 }
 
                                 // Numbered viewing spot medallions, amber breaks, and blue rounded-square parking shields

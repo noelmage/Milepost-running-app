@@ -45,6 +45,61 @@ function parseGpxCoords(xml: string): [number, number][] {
   return coords;
 }
 
+function computeRawTrackKm(pts: [number, number][]): number {
+  let sum = 0;
+  for (let i = 1; i < pts.length; i++) {
+    sum += haversineKm(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+  }
+  return sum;
+}
+
+function selectPrimaryKmlTrack(tracks: [number, number][][]): [number, number][] {
+  if (tracks.length === 1) return tracks[0];
+  let longest = tracks[0];
+  let longestKm = computeRawTrackKm(tracks[0]);
+  for (let i = 1; i < tracks.length; i++) {
+    const km = computeRawTrackKm(tracks[i]);
+    if (km > longestKm) {
+      longest = tracks[i];
+      longestKm = km;
+    }
+  }
+  if (longestKm >= 25) return longest;
+
+  // Stitch sequential segments whose endpoints meet cleanly (< 1.5 km)
+  const remaining = tracks.slice();
+  const stitched = [...remaining.shift()!];
+  let progressed = true;
+  while (remaining.length > 0 && progressed) {
+    progressed = false;
+    const tail = stitched[stitched.length - 1];
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    let reverseBest = false;
+    for (let i = 0; i < remaining.length; i++) {
+      const seg = remaining[i];
+      const dStart = haversineKm(tail[0], tail[1], seg[0][0], seg[0][1]);
+      const dEnd = haversineKm(tail[0], tail[1], seg[seg.length - 1][0], seg[seg.length - 1][1]);
+      if (dStart < bestDist) {
+        bestDist = dStart;
+        bestIdx = i;
+        reverseBest = false;
+      }
+      if (dEnd < bestDist) {
+        bestDist = dEnd;
+        bestIdx = i;
+        reverseBest = true;
+      }
+    }
+    if (bestIdx !== -1 && bestDist < 1.5) {
+      const seg = remaining.splice(bestIdx, 1)[0];
+      stitched.push(...(reverseBest ? seg.slice().reverse() : seg));
+      progressed = true;
+    }
+  }
+  return computeRawTrackKm(stitched) > longestKm ? stitched : longest;
+}
+
 function parseKmlCoords(xml: string): [number, number][] {
   const lineBlocks: [number, number][][] = [];
   const lineRegex = /<LineString\b[^>]*>([\s\S]*?)<\/LineString>/gi;
@@ -85,19 +140,92 @@ function parseKmlCoords(xml: string): [number, number][] {
     return fallbackPts;
   }
 
-  // Merge multi-segment LineStrings in order
-  return lineBlocks.flat();
+  return selectPrimaryKmlTrack(lineBlocks);
+}
+
+/**
+ * Turn-preserving Douglas-Peucker simplification bounded to `maxPoints` vertices,
+ * preserving exact street corners and cumulative distances.
+ */
+export function simplifyRoutePoints(points: RoutePoint[], maxPoints = 95): RoutePoint[] {
+  if (points.length <= maxPoints || maxPoints < 2) return points;
+
+  const meanLatRad =
+    ((points.reduce((acc, p) => acc + p.lat, 0) / points.length) * Math.PI) / 180;
+  const lngScale = Math.max(0.2, Math.cos(meanLatRad));
+
+  const perpDist = (p: RoutePoint, a: RoutePoint, b: RoutePoint): number => {
+    const ax = a.lng * lngScale;
+    const ay = a.lat;
+    const bx = b.lng * lngScale;
+    const by = b.lat;
+    const px = p.lng * lngScale;
+    const py = p.lat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-18) return Math.hypot(px - ax, py - ay);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  };
+
+  const runDp = (epsilon: number): RoutePoint[] => {
+    const keep = new Uint8Array(points.length);
+    keep[0] = 1;
+    keep[points.length - 1] = 1;
+    const stack: [number, number][] = [[0, points.length - 1]];
+    while (stack.length > 0) {
+      const [start, end] = stack.pop()!;
+      let maxDist = -1;
+      let splitIdx = -1;
+      const a = points[start];
+      const b = points[end];
+      for (let i = start + 1; i < end; i++) {
+        const d = perpDist(points[i], a, b);
+        if (d > maxDist) {
+          maxDist = d;
+          splitIdx = i;
+        }
+      }
+      if (maxDist > epsilon && splitIdx !== -1) {
+        keep[splitIdx] = 1;
+        stack.push([start, splitIdx], [splitIdx, end]);
+      }
+    }
+    const out: RoutePoint[] = [];
+    for (let i = 0; i < points.length; i++) {
+      if (keep[i]) out.push(points[i]);
+    }
+    return out;
+  };
+
+  let lo = 0.00001;
+  let hi = 0.05;
+  let best = runDp(hi);
+  if (best.length > maxPoints) {
+    const capped: RoutePoint[] = [];
+    const step = (best.length - 1) / (maxPoints - 1);
+    for (let i = 0; i < maxPoints; i++) {
+      const idx = i === maxPoints - 1 ? best.length - 1 : Math.round(i * step);
+      capped.push(best[idx]);
+    }
+    return capped;
+  }
+  for (let iter = 0; iter < 16; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const candidate = runDp(mid);
+    if (candidate.length <= maxPoints) {
+      best = candidate;
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return best;
 }
 
 function downsampleRoutePoints(points: RoutePoint[], maxPoints = 95): RoutePoint[] {
-  if (points.length <= maxPoints) return points;
-  const result: RoutePoint[] = [];
-  const step = (points.length - 1) / (maxPoints - 1);
-  for (let i = 0; i < maxPoints; i++) {
-    const idx = i === maxPoints - 1 ? points.length - 1 : Math.round(i * step);
-    result.push(points[idx]);
-  }
-  return result;
+  return simplifyRoutePoints(points, maxPoints);
 }
 
 function generateCandidateSpots(routePoints: RoutePoint[], totalDistanceKm: number): CandidateSpot[] {
@@ -132,7 +260,11 @@ function generateCandidateSpots(routePoints: RoutePoint[], totalDistanceKm: numb
  * Parses a GPX or KML XML route string into normalized RoutePoints (<= 95 pts)
  * and candidate viewing spots compatible with Milepost's createCheerPlan API.
  */
-export function parseRouteXml(xmlText: string, fallbackName = 'Imported Route'): ParsedRouteCourse {
+export function parseRouteXml(
+  xmlText: string,
+  fallbackName = 'Imported Route',
+  maxPoints = 95,
+): ParsedRouteCourse {
   const trimmed = xmlText.trim();
   if (!trimmed) {
     throw new Error('The selected route file is empty.');
@@ -172,7 +304,8 @@ export function parseRouteXml(xmlText: string, fallbackName = 'Imported Route'):
     throw new Error('Route distance exceeds the 100 km maximum supported by Milepost.');
   }
 
-  const sampledPoints = downsampleRoutePoints(fullPoints, 95);
+  const clampedMax = Math.max(20, Math.min(280, Math.trunc(maxPoints)));
+  const sampledPoints = downsampleRoutePoints(fullPoints, clampedMax);
   const extractedName = extractFirstTagText(trimmed, 'name');
   const cleanName = (extractedName || fallbackName || 'Imported Route').trim().slice(0, 100);
 

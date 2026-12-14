@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { parseRouteXml } from './routeParser';
+import { snapPointToRoute } from './addressImport';
+import { RoutePoint } from './models';
+import { haversineKm } from './paceEngine';
+import { parseRouteXml, simplifyRoutePoints } from './routeParser';
 
 describe('parseRouteXml', () => {
   it('parses a valid GPX track and generates candidate viewing spots', () => {
@@ -53,5 +56,32 @@ describe('parseRouteXml', () => {
 
   it('rejects empty or invalid route XML', () => {
     expect(() => parseRouteXml('<gpx></gpx>')).toThrow(/valid route track/i);
+  });
+
+  it('preserves sharp 90-degree street corners when simplifying dense routes to <= 95 points', () => {
+    const dense: RoutePoint[] = [];
+    let km = 0;
+    for (let i = 0; i <= 100; i++) {
+      const lng = -86.6 + i * 0.0005;
+      if (dense.length > 0) {
+        const prev = dense[dense.length - 1];
+        km += haversineKm(prev.lat, prev.lng, 34.725, lng);
+      }
+      dense.push({ lat: 34.725, lng, km });
+    }
+    for (let i = 1; i <= 100; i++) {
+      const lat = 34.725 + i * 0.0005;
+      const prev = dense[dense.length - 1];
+      km += haversineKm(prev.lat, prev.lng, lat, -86.55);
+      dense.push({ lat, lng: -86.55, km });
+    }
+
+    const simplified = simplifyRoutePoints(dense, 95);
+    expect(simplified.length).toBeLessThanOrEqual(95);
+    expect(simplified[0]).toEqual(dense[0]);
+    expect(simplified[simplified.length - 1]).toEqual(dense[dense.length - 1]);
+
+    const cornerSnap = snapPointToRoute(34.725, -86.55, simplified);
+    expect(cornerSnap.offCourseMeters).toBeLessThan(25);
   });
 });

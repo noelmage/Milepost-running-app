@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpDown,
   Car,
+  Check,
   CheckCircle2,
   Clock,
   CloudOff,
@@ -31,6 +35,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
+import { geocodeSingleAddress, resolveCourseRegionHint } from '../data/addressGeocoder';
 import {
   PendingSplit,
   pendingSplitToCheckIn,
@@ -66,9 +71,11 @@ import {
   formatPace,
   formatPaceDelta,
 } from '../domain/formatters';
+import { countStalePins, snapPointToRoute } from '../domain/addressImport';
 import {
   computeSchedule,
   computeTelemetry,
+  interpolatePointAtKm,
   mergeRaceSplits,
   optimizeSpots,
 } from '../domain/paceEngine';
@@ -142,6 +149,8 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   const [reoptOpen, setReoptOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [isReordering, setIsReordering] = useState(false);
+  const [reorderingBusy, setReorderingBusy] = useState(false);
 
   // Crew status form
   const myMember = useMemo(() => crew.find((c) => c.id === user.uid) ?? null, [crew, user.uid]);
@@ -234,6 +243,12 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
     if (!plan) return [];
     return computeSchedule(plan, spots, mergedSplits, effectiveElapsedSeconds, mySkippedIds, crew);
   }, [crew, effectiveElapsedSeconds, mergedSplits, mySkippedIds, plan, spots]);
+
+  useEffect(() => {
+    if (!plan || plan.raceStatus === 'FINISHED' || schedule.length < 2) {
+      setIsReordering(false);
+    }
+  }, [plan, schedule.length]);
 
   const telemetry = useMemo(() => {
     if (!plan) return null;
@@ -485,6 +500,156 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
     }
   };
 
+  const orderedExistingSpots = schedule.map((s) => s.spot);
+
+  const autoInsertIndexForDistance = (distanceKm: number): number => {
+    const idx = orderedExistingSpots.findIndex((s) => s.distanceKm > distanceKm);
+    return idx < 0 ? orderedExistingSpots.length : idx;
+  };
+
+  const handleMoveSpot = async (spotId: string, delta: number) => {
+    if (reorderingBusy || plan.raceStatus === 'FINISHED') return;
+    const currentIndex = orderedExistingSpots.findIndex((s) => s.id === spotId);
+    const targetIndex = currentIndex + delta;
+    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= orderedExistingSpots.length) {
+      return;
+    }
+    const next = [...orderedExistingSpots];
+    const [moved] = next.splice(currentIndex, 1);
+    next.splice(targetIndex, 0, moved);
+    setReorderingBusy(true);
+    try {
+      await repo.reorderSpots(plan.id, next);
+    } catch (err) {
+      showToast((err as Error)?.message || 'Could not reorder stops.');
+    } finally {
+      setReorderingBusy(false);
+    }
+  };
+
+  const handleResetOrderByMile = async () => {
+    if (reorderingBusy || plan.raceStatus === 'FINISHED' || orderedExistingSpots.length < 2) {
+      return;
+    }
+    const sorted = [...orderedExistingSpots].sort(
+      (a, b) => a.distanceKm - b.distanceKm || a.orderIndex - b.orderIndex,
+    );
+    setReorderingBusy(true);
+    try {
+      await repo.reorderSpots(plan.id, sorted);
+      showToast(`Sorted stops by course ${plan.useMiles ? 'mile' : 'km'}.`);
+    } catch (err) {
+      showToast((err as Error)?.message || 'Could not sort stops.');
+    } finally {
+      setReorderingBusy(false);
+    }
+  };
+
+  const hasSyncableStops = useMemo(
+    () => schedule.some((item) => !item.isBreakStop),
+    [schedule],
+  );
+
+  const stalePinCount = useMemo(
+    () => countStalePins(spots, routePoints),
+    [spots, routePoints],
+  );
+
+  const handleRefreshAddressPins = async () => {
+    if (reorderingBusy || plan.raceStatus === 'FINISHED') return;
+    const targets = schedule.filter((item) => !item.isBreakStop);
+    if (targets.length === 0) return;
+
+    setReorderingBusy(true);
+    try {
+      const addressRegex = /^\d+[a-zA-Z]?\s+/;
+      const needsGeocode = targets.some(
+        (item) => (item.spot.address ?? '').trim().length > 0 || addressRegex.test(item.spot.name.trim()),
+      );
+      const regionHint = needsGeocode
+        ? await resolveCourseRegionHint(plan.presetCourseId, routePoints)
+        : '';
+      const maxKm = Math.max(1, plan.totalDistanceKm);
+      const updates: Array<{
+        spotId: string;
+        latitude: number;
+        longitude: number;
+        distanceKm: number;
+        address: string;
+      }> = [];
+
+      for (const item of targets) {
+        const spot = item.spot;
+        const hasLeadingHouseNum = addressRegex.test(spot.name.trim());
+        const isAddressStop = (spot.address ?? '').trim().length > 0 || hasLeadingHouseNum;
+
+        if (isAddressStop) {
+          const query = hasLeadingHouseNum ? spot.name.trim() : (spot.address ?? '').trim();
+          const res = await geocodeSingleAddress({
+            rawInput: query,
+            routePoints,
+            regionHint,
+            bypassCache: true,
+          });
+          if (res.ok && !res.match.isFarFromCourse) {
+            updates.push({
+              spotId: spot.id,
+              latitude: res.match.latitude,
+              longitude: res.match.longitude,
+              distanceKm: Math.min(maxKm, Math.max(0.05, res.match.snappedDistanceKm)),
+              address: res.match.displayAddress,
+            });
+          } else {
+            const snap = snapPointToRoute(spot.latitude, spot.longitude, routePoints);
+            if (!snap.isFarFromCourse) {
+              updates.push({
+                spotId: spot.id,
+                latitude: spot.latitude,
+                longitude: spot.longitude,
+                distanceKm: Math.min(maxKm, Math.max(0.05, snap.snappedDistanceKm)),
+                address: spot.address ?? '',
+              });
+            }
+          }
+        } else if (item.isParkingStop) {
+          const snap = snapPointToRoute(spot.latitude, spot.longitude, routePoints);
+          if (!snap.isFarFromCourse) {
+            updates.push({
+              spotId: spot.id,
+              latitude: spot.latitude,
+              longitude: spot.longitude,
+              distanceKm: Math.min(maxKm, Math.max(0.05, snap.snappedDistanceKm)),
+              address: spot.address ?? '',
+            });
+          }
+        } else if (routePoints.length >= 2) {
+          const safeKm = Math.min(maxKm, Math.max(0.05, spot.distanceKm));
+          const pt = interpolatePointAtKm(routePoints, safeKm);
+          updates.push({
+            spotId: spot.id,
+            latitude: pt.lat,
+            longitude: pt.lng,
+            distanceKm: safeKm,
+            address: '',
+          });
+        }
+      }
+
+      if (updates.length === 0) {
+        showToast('Could not refresh pin locations right now. Check connection.');
+      } else {
+        await repo.updateSpotLocationsBatch(plan.id, updates);
+        showToast(
+          `Re-synced ${updates.length} stop pin${updates.length === 1 ? '' : 's'} to the updated course streets.`,
+        );
+      }
+    } catch (err) {
+      showToast((err as Error)?.message || 'Could not refresh pin locations.');
+    } finally {
+      setReorderingBusy(false);
+    }
+  };
+
   const selectedSchedule = schedule.find((s) => s.spot.id === selectedSpotId) ?? null;
 
   /* ── Shared Telemetry Card ── */
@@ -653,6 +818,29 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {schedule.length >= 1 && plan.raceStatus !== 'FINISHED' ? (
+            <button
+              type="button"
+              onClick={() => setIsReordering((v) => !v)}
+              className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-3 text-xs font-semibold transition ${
+                isReordering
+                  ? 'border-[var(--secondary)] bg-[var(--secondary)] text-white'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-variant)]'
+              }`}
+            >
+              {isReordering ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  Done
+                </>
+              ) : (
+                <>
+                  <ArrowUpDown className="h-3.5 w-3.5" />
+                  Reorder
+                </>
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => setReoptOpen(true)}
@@ -703,6 +891,79 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         </div>
       </div>
 
+      {isReordering && plan.raceStatus !== 'FINISHED' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--secondary)]/40 bg-[var(--secondary-container)]/75 px-3.5 py-2.5 text-xs text-[var(--on-secondary-container)]">
+          <div>
+            <div className="editorial-kicker">Reorder Itinerary</div>
+            <p className="text-[11px] opacity-90">
+              Use the arrows on any stop card to move it up or down.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={reorderingBusy}
+              onClick={() => void handleResetOrderByMile()}
+              className="min-h-[34px] rounded-xl border border-[var(--secondary)]/40 bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-variant)] disabled:opacity-50"
+            >
+              Sort by {plan.useMiles ? 'Mile' : 'Km'}
+            </button>
+            {hasSyncableStops ? (
+              <button
+                type="button"
+                disabled={reorderingBusy}
+                onClick={() => void handleRefreshAddressPins()}
+                className="min-h-[34px] rounded-xl border border-[var(--secondary)]/40 bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-variant)] disabled:opacity-50"
+              >
+                {reorderingBusy ? 'Re-syncing…' : 'Re-sync Pins'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setIsReordering(false)}
+              className="min-h-[34px] rounded-xl bg-[var(--secondary)] px-3 text-xs font-semibold text-white"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {stalePinCount > 0 && plan.raceStatus !== 'FINISHED' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--primary)]/45 bg-[var(--primary-container)] px-4 py-3 text-[var(--on-primary-container)]">
+          <div className="min-w-0 flex-1">
+            <div className="editorial-kicker flex items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Course Pins Out of Sync
+            </div>
+            <p className="mt-0.5 text-xs opacity-90">
+              {stalePinCount} saved stop pin{stalePinCount === 1 ? '' : 's'} still use older coordinates
+              from before the course update.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={reorderingBusy}
+              onClick={() => void handleRefreshAddressPins()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3.5 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${reorderingBusy ? 'animate-spin' : ''}`} />
+              {reorderingBusy ? 'Re-syncing…' : 'Re-sync Pins Now'}
+            </button>
+            {isOrganizer ? (
+              <button
+                type="button"
+                onClick={() => setEditOpen(true)}
+                className="min-h-[38px] rounded-xl border border-[var(--primary)]/40 bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
+              >
+                Import GPX/KML
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {schedule.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-6 text-center text-sm text-[var(--muted)]">
           No viewing spots yet. Tap <strong>Add Spot</strong> or press-and-hold the course map to
@@ -712,7 +973,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         <div className="space-y-3">
           {(() => {
             let cheerNumber = 0;
-            return schedule.map((item) => {
+            return schedule.map((item, scheduleIdx) => {
               if (!item.isBreakStop && !item.isParkingStop) {
                 cheerNumber += 1;
               }
@@ -721,6 +982,44 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
               const isSelected = selectedSpotId === item.spot.id;
               const { attendingMembers, checkedInMembers, skippingMembers } = item.crewCoverage;
               const uncovered = isCheerStop(item.spot) && isSpotUncovered(item.crewCoverage);
+
+              const reorderBar =
+                isReordering && plan.raceStatus !== 'FINISHED' ? (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-[var(--secondary)]/35 bg-[var(--secondary-container)]/55 px-3 py-1.5"
+                  >
+                    <span className="editorial-kicker text-[var(--on-secondary-container)]">
+                      Stop #{scheduleIdx + 1} of {schedule.length}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`Move ${item.spot.name} earlier`}
+                        disabled={reorderingBusy || scheduleIdx === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveSpot(item.spot.id, -1);
+                        }}
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-35"
+                      >
+                        <ArrowUp className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${item.spot.name} later`}
+                        disabled={reorderingBusy || scheduleIdx === schedule.length - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveSpot(item.spot.id, 1);
+                        }}
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-35"
+                      >
+                        <ArrowDown className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null;
 
               const badgeClass =
                 item.feasibility === 'COMFORTABLE'
@@ -760,6 +1059,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                           : 'border-[var(--accent)]/45 bg-[var(--surface)]'
                     } ${item.passedByRunner && !item.isSkippedByMe ? 'opacity-80' : ''}`}
                   >
+                    {reorderBar}
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3">
                         <span
@@ -962,6 +1262,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                           : 'border-[var(--parking)]/45 bg-[var(--surface)]'
                     }`}
                   >
+                    {reorderBar}
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3">
                         <span
@@ -1153,6 +1454,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                         : 'border-[var(--border)] bg-[var(--surface)]'
                   } ${item.passedByRunner && !item.isSkippedByMe ? 'opacity-75' : ''}`}
                 >
+                  {reorderBar}
                   {/* Header */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3">
@@ -1898,66 +2200,92 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             setAddSpotPin(null);
           }}
           onAddSuggestedSpot={async (candidate) => {
-            await repo.addSpot(plan.id, {
-              orderIndex: spots.length,
-              name: candidate.name,
-              distanceKm: candidate.distanceKm,
-              latitude: candidate.latitude,
-              longitude: candidate.longitude,
-              crowdNote: candidate.crowdNote,
-              transitTip: candidate.transitTip,
-              locked: false,
-              transitMinutes: 0,
-              congestionMinutes: 0,
-              spotType: 'CHEER',
-              breakCategory: null,
-              plannedStayMinutes: 0,
-              plannedStartEpochMillis: 0,
-              address: '',
-            });
-            showToast(`Added "${candidate.name}" to the itinerary.`);
+            const targetIdx = autoInsertIndexForDistance(candidate.distanceKm);
+            await repo.insertSpotAt(
+              plan.id,
+              {
+                name: candidate.name,
+                distanceKm: candidate.distanceKm,
+                latitude: candidate.latitude,
+                longitude: candidate.longitude,
+                crowdNote: candidate.crowdNote,
+                transitTip: candidate.transitTip,
+                locked: false,
+                transitMinutes: 0,
+                congestionMinutes: 0,
+                spotType: 'CHEER',
+                breakCategory: null,
+                plannedStayMinutes: 0,
+                plannedStartEpochMillis: 0,
+                address: '',
+              },
+              orderedExistingSpots,
+              targetIdx,
+            );
+            showToast(`Added "${candidate.name}" as stop #${targetIdx + 1}.`);
           }}
           onAddCustomSpot={async (spot) => {
-            await repo.addSpot(plan.id, {
-              ...spot,
-              orderIndex: spots.length,
-              locked: false,
-              transitMinutes: 0,
-              congestionMinutes: 0,
-              spotType: 'CHEER',
-              breakCategory: null,
-              plannedStayMinutes: 0,
-              plannedStartEpochMillis: 0,
-              address: '',
-            });
-            showToast(`Added "${spot.name}" to the itinerary.`);
+            const targetIdx =
+              spot.insertIndex !== null
+                ? Math.max(0, Math.min(orderedExistingSpots.length, spot.insertIndex))
+                : autoInsertIndexForDistance(spot.distanceKm);
+            await repo.insertSpotAt(
+              plan.id,
+              {
+                name: spot.name,
+                distanceKm: spot.distanceKm,
+                latitude: spot.latitude,
+                longitude: spot.longitude,
+                crowdNote: spot.crowdNote,
+                transitTip: spot.transitTip,
+                locked: false,
+                transitMinutes: 0,
+                congestionMinutes: 0,
+                spotType: 'CHEER',
+                breakCategory: null,
+                plannedStayMinutes: 0,
+                plannedStartEpochMillis: 0,
+                address: '',
+              },
+              orderedExistingSpots,
+              targetIdx,
+            );
+            showToast(`Added "${spot.name}" as stop #${targetIdx + 1}.`);
           }}
           onAddAddressSpot={async (spot) => {
-            await repo.addSpot(plan.id, {
-              orderIndex: spots.length,
-              name: spot.name,
-              distanceKm: spot.distanceKm,
-              latitude: spot.latitude,
-              longitude: spot.longitude,
-              crowdNote: spot.crowdNote,
-              transitTip:
-                spot.transitTip ||
-                (spot.spotType === 'PARKING'
-                  ? 'Tap Drive for turn-by-turn directions to this parking spot.'
-                  : 'Tap Directions for live walking or transit routing.'),
-              locked: true,
-              transitMinutes: 0,
-              congestionMinutes: 0,
-              spotType: spot.spotType,
-              breakCategory: null,
-              plannedStayMinutes: 0,
-              plannedStartEpochMillis: 0,
-              address: spot.address,
-            });
+            const targetIdx =
+              spot.insertIndex !== null
+                ? Math.max(0, Math.min(orderedExistingSpots.length, spot.insertIndex))
+                : autoInsertIndexForDistance(spot.distanceKm);
+            await repo.insertSpotAt(
+              plan.id,
+              {
+                name: spot.name,
+                distanceKm: spot.distanceKm,
+                latitude: spot.latitude,
+                longitude: spot.longitude,
+                crowdNote: spot.crowdNote,
+                transitTip:
+                  spot.transitTip ||
+                  (spot.spotType === 'PARKING'
+                    ? 'Tap Drive for turn-by-turn directions to this parking spot.'
+                    : 'Tap Directions for live walking or transit routing.'),
+                locked: true,
+                transitMinutes: 0,
+                congestionMinutes: 0,
+                spotType: spot.spotType,
+                breakCategory: null,
+                plannedStayMinutes: 0,
+                plannedStartEpochMillis: 0,
+                address: spot.address,
+              },
+              orderedExistingSpots,
+              targetIdx,
+            );
             showToast(
               spot.spotType === 'PARKING'
-                ? `Added parking pin "${spot.name}"!`
-                : `Added "${spot.name}" to the itinerary.`,
+                ? `Added parking pin "${spot.name}" as stop #${targetIdx + 1}!`
+                : `Added "${spot.name}" as stop #${targetIdx + 1}.`,
             );
           }}
           onImportBulkStops={async (items, replaceExisting) => {
@@ -1967,15 +2295,17 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             if (ready.length === 0) return;
 
             const maxKm = Math.max(1, plan.totalDistanceKm);
-            const baseOrder = replaceExisting ? 0 : spots.length;
+            const existingKept = replaceExisting
+              ? orderedExistingSpots.filter((s) => s.spotType === 'BREAK')
+              : orderedExistingSpots;
+
+            if (existingKept.length > 0) {
+              await repo.reorderSpots(plan.id, existingKept);
+            }
+
+            const baseOrder = existingKept.length;
             const builtSpots = ready.map((item, idx) => {
               const rawKm = Math.min(maxKm, Math.max(0.05, item.snappedDistanceKm ?? 0.5));
-              const nextCheer = ready.slice(idx + 1).find((n) => n.spotType === 'CHEER');
-              let adjustedKm = rawKm;
-              if (item.spotType === 'PARKING' && nextCheer?.snappedDistanceKm != null) {
-                const nextKm = Math.min(maxKm, Math.max(0.1, nextCheer.snappedDistanceKm));
-                if (rawKm >= nextKm) adjustedKm = Math.max(0.05, nextKm - 0.03);
-              }
               const offMeters = item.offCourseMeters ?? 0;
               const offTip =
                 offMeters >= 120
@@ -1991,7 +2321,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
               return {
                 orderIndex: Math.min(50, baseOrder + idx),
                 name: (item.name.trim() || item.queryAddress).slice(0, 80),
-                distanceKm: adjustedKm,
+                distanceKm: rawKm,
                 latitude: item.latitude as number,
                 longitude: item.longitude as number,
                 crowdNote: item.note.trim().slice(0, 200),
@@ -2015,16 +2345,36 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             const pCount = builtSpots.filter((s) => s.spotType === 'PARKING').length;
             const cCount = builtSpots.length - pCount;
             showToast(
-              `Imported ${builtSpots.length} stops (${cCount} cheer${pCount > 0 ? `, ${pCount} parking` : ''})!`,
+              `Imported ${builtSpots.length} stops in order (${cCount} cheer${pCount > 0 ? `, ${pCount} parking` : ''})!`,
             );
           }}
           onAddBreakStop={async (breakArgs) => {
-            await repo.addBreakStop({
-              planId: plan.id,
-              ...breakArgs,
-              orderIndex: spots.length,
-            });
-            showToast(`Added break stop "${breakArgs.name}"!`);
+            const targetIdx =
+              breakArgs.insertIndex !== null
+                ? Math.max(0, Math.min(orderedExistingSpots.length, breakArgs.insertIndex))
+                : autoInsertIndexForDistance(breakArgs.distanceKm);
+            await repo.insertSpotAt(
+              plan.id,
+              {
+                name: breakArgs.name.trim().slice(0, 80),
+                distanceKm: Math.max(0, breakArgs.distanceKm),
+                latitude: breakArgs.latitude,
+                longitude: breakArgs.longitude,
+                crowdNote: breakArgs.note.trim().slice(0, 200),
+                transitTip: '',
+                locked: true,
+                transitMinutes: 0,
+                congestionMinutes: 0,
+                spotType: 'BREAK',
+                breakCategory: breakArgs.category,
+                plannedStayMinutes: Math.max(5, Math.min(180, Math.round(breakArgs.plannedStayMinutes))),
+                plannedStartEpochMillis: Math.max(0, Math.round(breakArgs.plannedStartEpochMillis)),
+                address: '',
+              },
+              orderedExistingSpots,
+              targetIdx,
+            );
+            showToast(`Added break stop "${breakArgs.name}" as stop #${targetIdx + 1}!`);
           }}
         />
       ) : null}
@@ -2056,7 +2406,67 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         <EditPlanDetailsModal
           plan={plan}
           isOrganizer={isOrganizer}
+          currentRoutePointCount={routePoints.length}
           onClose={() => setEditOpen(false)}
+          onReplaceCourseRoute={
+            isOrganizer && plan.raceStatus !== 'FINISHED'
+              ? async (parsed) => {
+                  await repo.updatePlanCourseRoute({
+                    planId: plan.id,
+                    routePoints: parsed.routePoints,
+                    totalDistanceKm: parsed.totalDistanceKm,
+                  });
+                  const newRoute = parsed.routePoints;
+                  const maxKm = Math.max(1, parsed.totalDistanceKm);
+                  const addressRegex = /^\d+[a-zA-Z]?\s+/;
+                  const updates: Array<{
+                    spotId: string;
+                    latitude: number;
+                    longitude: number;
+                    distanceKm: number;
+                    address: string;
+                  }> = [];
+                  for (const item of schedule) {
+                    if (item.isBreakStop) continue;
+                    const spot = item.spot;
+                    const isAddressOrParking =
+                      item.isParkingStop ||
+                      (spot.address ?? '').trim().length > 0 ||
+                      addressRegex.test(spot.name.trim());
+                    if (isAddressOrParking) {
+                      const snap = snapPointToRoute(spot.latitude, spot.longitude, newRoute);
+                      if (!snap.isFarFromCourse) {
+                        updates.push({
+                          spotId: spot.id,
+                          latitude: spot.latitude,
+                          longitude: spot.longitude,
+                          distanceKm: Math.min(maxKm, Math.max(0.05, snap.snappedDistanceKm)),
+                          address: spot.address ?? '',
+                        });
+                      }
+                    } else {
+                      const safeKm = Math.min(maxKm, Math.max(0.05, spot.distanceKm));
+                      const pt = interpolatePointAtKm(newRoute, safeKm);
+                      updates.push({
+                        spotId: spot.id,
+                        latitude: pt.lat,
+                        longitude: pt.lng,
+                        distanceKm: safeKm,
+                        address: '',
+                      });
+                    }
+                  }
+                  if (updates.length > 0) {
+                    await repo.updateSpotLocationsBatch(plan.id, updates);
+                  }
+                  showToast(
+                    updates.length > 0
+                      ? `Loaded official route (${newRoute.length} pts) and re-synced ${updates.length} stop pin${updates.length === 1 ? '' : 's'}!`
+                      : `Loaded official route (${newRoute.length} pts)!`,
+                  );
+                }
+              : undefined
+          }
           onSave={async (details) => {
             await repo.updatePlanDetails({
               planId: plan.id,

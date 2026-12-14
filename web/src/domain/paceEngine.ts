@@ -293,7 +293,7 @@ export function computeSchedule(
   crew: CrewMember[] = [],
 ): ComputedSpotSchedule[] {
   const sortedSpots = [...spots].sort((a, b) =>
-    a.distanceKm !== b.distanceKm ? a.distanceKm - b.distanceKm : a.orderIndex - b.orderIndex,
+    a.orderIndex !== b.orderIndex ? a.orderIndex - b.orderIndex : a.distanceKm - b.distanceKm,
   );
   const validSplits = splits.filter((s) => s.distanceKm > 0.0).sort(compareSplits);
   const latestSplit = validSplits.length > 0 ? validSplits[validSplits.length - 1] : null;

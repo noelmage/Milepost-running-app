@@ -18,6 +18,7 @@ export interface GeocodedAddressMatch {
   offCourseMeters: number;
   isOffCourse: boolean;
   isFarFromCourse: boolean;
+  isApproximate?: boolean;
   sourceLabel: string;
   fromCache: boolean;
 }
@@ -45,24 +46,62 @@ interface CachedEntry {
   latitude: number;
   longitude: number;
   savedAtMillis: number;
+  isApproximate?: boolean;
 }
 
-interface NominatimHit {
+interface GeocodeCandidate {
   lat: number;
   lng: number;
   displayName: string;
+  precisionRank: number;
+  sourceLabel: string;
 }
 
-const STORAGE_KEY = 'milepost_geocode_cache_v1';
+const STORAGE_KEY = 'milepost_geocode_cache_v2';
 const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
 const NOMINATIM_MIN_GAP_MS = 1100;
 const REQUEST_TIMEOUT_MS = 10_000;
+const IN_REGION_MAX_METERS = 35_000;
+
+const PRECISION_STREET_APPROX = 1;
+const PRECISION_PLACE = 2;
+const PRECISION_EXACT_HOUSE = 3;
+
+const LEADING_HOUSE_NUM_REGEX = /^(\d+[a-zA-Z]?)\s+/;
+const TRAILING_US_DIRECTIONAL_REGEX =
+  /\b(St|Street|Ave|Avenue|Dr|Drive|Ln|Lane|Rd|Road|Blvd|Boulevard|Pkwy|Parkway|Way|Ct|Court|Pl|Place|Cir|Circle|Ter|Terrace|Trl|Trail)\.?\s+(NE|NW|SE|SW|N|S|E|W)\b/i;
 
 const memoryCache = new Map<string, CachedEntry>();
 const regionHintCache = new Map<string, string>();
 let storageLoaded = false;
 let lastNetworkCallMillis = 0;
+
+export function extractRequestedHouseNumber(query: string): string | null {
+  const m = LEADING_HOUSE_NUM_REGEX.exec(query.trim());
+  return m?.[1]?.toLowerCase() ?? null;
+}
+
+export function stripUsDirectionalSuffix(query: string): string | null {
+  const trimmed = query.trim();
+  const replaced = trimmed.replace(TRAILING_US_DIRECTIONAL_REGEX, '$1');
+  return replaced !== trimmed && replaced.trim().length > 0 ? replaced : null;
+}
+
+function expandSearchBounds(bounds: CourseBounds): CourseBounds {
+  const latSpan = Math.max(0.02, bounds.maxLat - bounds.minLat);
+  const lngSpan = Math.max(0.02, bounds.maxLng - bounds.minLng);
+  const padLat = Math.max(0.18, latSpan * 0.45);
+  const padLng = Math.max(0.18, lngSpan * 0.45);
+  return {
+    minLat: Math.max(-85, bounds.minLat - padLat),
+    maxLat: Math.min(85, bounds.maxLat + padLat),
+    minLng: Math.max(-180, bounds.minLng - padLng),
+    maxLng: Math.min(180, bounds.maxLng + padLng),
+    centerLat: bounds.centerLat,
+    centerLng: bounds.centerLng,
+  };
+}
 
 function loadStorageCache(): void {
   if (storageLoaded) return;
@@ -168,32 +207,129 @@ async function fetchJsonWithTimeout(url: string, signal?: AbortSignal): Promise<
 async function queryNominatim(
   query: string,
   bounds: CourseBounds | null,
+  bounded: boolean,
+  requestedHouseNum: string | null,
   signal?: AbortSignal,
-): Promise<NominatimHit[]> {
+): Promise<GeocodeCandidate[]> {
   await throttleNominatim(signal);
   const encoded = encodeURIComponent(query);
   const viewbox = bounds
-    ? `&viewbox=${bounds.minLng.toFixed(5)},${bounds.maxLat.toFixed(5)},${bounds.maxLng.toFixed(5)},${bounds.minLat.toFixed(5)}&bounded=0`
+    ? `&viewbox=${bounds.minLng.toFixed(5)},${bounds.maxLat.toFixed(5)},${bounds.maxLng.toFixed(5)},${bounds.minLat.toFixed(5)}&bounded=${bounded ? 1 : 0}`
     : '';
-  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=3${viewbox}&q=${encoded}`;
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6${viewbox}&q=${encoded}`;
   const raw = await fetchJsonWithTimeout(url, signal);
   if (!Array.isArray(raw)) return [];
 
-  const hits: NominatimHit[] = [];
+  const hits: GeocodeCandidate[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const rec = item as { lat?: string; lon?: string; display_name?: string };
+    const rec = item as {
+      lat?: string;
+      lon?: string;
+      display_name?: string;
+      category?: string;
+      addresstype?: string;
+      address?: { house_number?: string };
+    };
     const lat = Number(rec.lat);
     const lng = Number(rec.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+
+    const houseNum = (rec.address?.house_number ?? '').trim().toLowerCase();
+    const category = (rec.category ?? '').toLowerCase();
+    const addrType = (rec.addresstype ?? '').toLowerCase();
+    let precisionRank = PRECISION_STREET_APPROX;
+    if (requestedHouseNum && houseNum === requestedHouseNum) {
+      precisionRank = PRECISION_EXACT_HOUSE;
+    } else if (!requestedHouseNum && category !== 'highway') {
+      precisionRank = PRECISION_PLACE;
+    } else if (
+      houseNum.length > 0 ||
+      addrType === 'building' ||
+      addrType === 'house' ||
+      addrType === 'amenity' ||
+      addrType === 'shop' ||
+      addrType === 'place'
+    ) {
+      precisionRank = PRECISION_PLACE;
+    }
+
     hits.push({
       lat,
       lng,
       displayName: typeof rec.display_name === 'string' ? rec.display_name.trim() : '',
+      precisionRank,
+      sourceLabel: 'OpenStreetMap',
     });
   }
   return hits;
+}
+
+async function queryPhoton(
+  query: string,
+  bounds: CourseBounds | null,
+  requestedHouseNum: string | null,
+  signal?: AbortSignal,
+): Promise<GeocodeCandidate[]> {
+  try {
+    const encoded = encodeURIComponent(query);
+    const bias = bounds
+      ? `&lat=${bounds.centerLat.toFixed(5)}&lon=${bounds.centerLng.toFixed(5)}&bbox=${bounds.minLng.toFixed(5)},${bounds.minLat.toFixed(5)},${bounds.maxLng.toFixed(5)},${bounds.maxLat.toFixed(5)}`
+      : '';
+    const url = `https://photon.komoot.io/api/?limit=6${bias}&q=${encoded}`;
+    const raw = (await fetchJsonWithTimeout(url, signal)) as {
+      features?: Array<{
+        geometry?: { coordinates?: [number, number] };
+        properties?: {
+          housenumber?: string;
+          street?: string;
+          name?: string;
+          city?: string;
+          state?: string;
+          osm_key?: string;
+        };
+      }>;
+    } | null;
+
+    if (!raw?.features || !Array.isArray(raw.features)) return [];
+    const hits: GeocodeCandidate[] = [];
+    for (const feat of raw.features) {
+      const coords = feat.geometry?.coordinates;
+      if (!coords || coords.length < 2) continue;
+      const lng = Number(coords[0]);
+      const lat = Number(coords[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+
+      const props = feat.properties ?? {};
+      const houseNum = (props.housenumber ?? '').trim().toLowerCase();
+      const osmKey = (props.osm_key ?? '').toLowerCase();
+      const streetLine = [props.housenumber, props.street].filter(Boolean).join(' ').trim();
+      const displayParts = [streetLine || props.name, props.city, props.state].filter(Boolean);
+
+      let precisionRank = PRECISION_STREET_APPROX;
+      if (requestedHouseNum && houseNum === requestedHouseNum) {
+        precisionRank = PRECISION_EXACT_HOUSE;
+      } else if (!requestedHouseNum && osmKey !== 'highway') {
+        precisionRank = PRECISION_PLACE;
+      } else if (houseNum.length > 0 || osmKey === 'building' || osmKey === 'amenity') {
+        precisionRank = PRECISION_PLACE;
+      }
+
+      hits.push({
+        lat,
+        lng,
+        displayName: displayParts.join(', ') || query,
+        precisionRank,
+        sourceLabel: 'Photon OSM',
+      });
+    }
+    return hits;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    return [];
+  }
 }
 
 async function reverseGeocodeRegion(
@@ -265,15 +401,17 @@ export async function geocodeSingleAddress(args: {
   rawInput: string;
   routePoints: RoutePoint[];
   regionHint: string;
+  bypassCache?: boolean;
   signal?: AbortSignal;
 }): Promise<SingleGeocodeResult> {
-  const { rawInput, routePoints, regionHint, signal } = args;
+  const { rawInput, routePoints, regionHint, bypassCache = false, signal } = args;
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return { ok: false, message: 'Enter a street address, Plus Code, or Maps link.' };
   }
 
   const bounds = computeCourseBounds(routePoints);
+  const searchBounds = bounds ? expandSearchBounds(bounds) : null;
 
   // 1. Direct offline path: coordinates, full Google Maps URL, or Plus Code
   const direct = resolveBreakLocationInput(trimmed, bounds?.centerLat, bounds?.centerLng);
@@ -300,7 +438,7 @@ export async function geocodeSingleAddress(args: {
 
   loadStorageCache();
   const cacheKey = buildCacheKey(trimmed, regionHint);
-  const cached = memoryCache.get(cacheKey);
+  const cached = !bypassCache ? memoryCache.get(cacheKey) : undefined;
   if (cached && Date.now() - cached.savedAtMillis <= CACHE_TTL_MS) {
     const snap = snapPointToRoute(cached.latitude, cached.longitude, routePoints);
     return {
@@ -315,6 +453,7 @@ export async function geocodeSingleAddress(args: {
         offCourseMeters: snap.offCourseMeters,
         isOffCourse: snap.isOffCourse,
         isFarFromCourse: snap.isFarFromCourse,
+        isApproximate: cached.isApproximate ?? false,
         sourceLabel: 'Cached Address',
         fromCache: true,
       },
@@ -323,13 +462,72 @@ export async function geocodeSingleAddress(args: {
 
   try {
     const hasCityComma = trimmed.includes(',');
-    let candidates: NominatimHit[] = [];
+    const requestedHouseNum = extractRequestedHouseNumber(trimmed);
+    const primaryQuery = !hasCityComma && regionHint.trim() ? `${trimmed}, ${regionHint}` : trimmed;
+    const strippedBase = stripUsDirectionalSuffix(trimmed);
+    const strippedQuery = strippedBase
+      ? !strippedBase.includes(',') && regionHint.trim()
+        ? `${strippedBase}, ${regionHint}`
+        : strippedBase
+      : null;
 
-    if (!hasCityComma && regionHint.trim()) {
-      candidates = await queryNominatim(`${trimmed}, ${regionHint}`, bounds, signal);
+    const candidates: GeocodeCandidate[] = [];
+
+    const hasExactInRegion = (): boolean =>
+      candidates.some((cand) => {
+        const snap = snapPointToRoute(cand.lat, cand.lng, routePoints);
+        return (
+          snap.offCourseMeters <= IN_REGION_MAX_METERS &&
+          (requestedHouseNum === null || cand.precisionRank >= PRECISION_EXACT_HOUSE)
+        );
+      });
+
+    // 2. Bounded Nominatim first (high precision inside the race city)
+    candidates.push(
+      ...(await queryNominatim(
+        primaryQuery,
+        searchBounds,
+        searchBounds !== null,
+        requestedHouseNum,
+        signal,
+      )),
+    );
+
+    // 3. Directional-stripped retry (e.g. "2250 Oakwood Ave SE" -> "2250 Oakwood Ave NE")
+    if (!hasExactInRegion() && strippedQuery) {
+      candidates.push(
+        ...(await queryNominatim(
+          strippedQuery,
+          searchBounds,
+          searchBounds !== null,
+          requestedHouseNum,
+          signal,
+        )),
+      );
     }
+
+    // 4. Photon OSM fallback (CORS-enabled, often has house numbers Nominatim misses)
+    if (!hasExactInRegion()) {
+      candidates.push(
+        ...(await queryPhoton(primaryQuery, searchBounds, requestedHouseNum, signal)),
+      );
+      if (!hasExactInRegion() && strippedQuery) {
+        candidates.push(
+          ...(await queryPhoton(strippedQuery, searchBounds, requestedHouseNum, signal)),
+        );
+      }
+    }
+
+    // 5. Unbounded fallback only if nothing found in the course region
     if (candidates.length === 0) {
-      candidates = await queryNominatim(trimmed, bounds, signal);
+      candidates.push(
+        ...(await queryNominatim(primaryQuery, searchBounds, false, requestedHouseNum, signal)),
+      );
+      if (candidates.length === 0 && primaryQuery !== trimmed) {
+        candidates.push(
+          ...(await queryNominatim(trimmed, searchBounds, false, requestedHouseNum, signal)),
+        );
+      }
     }
 
     if (candidates.length === 0) {
@@ -339,24 +537,30 @@ export async function geocodeSingleAddress(args: {
       };
     }
 
-    // Pick closest match to the marathon polyline
-    let best = candidates[0];
-    let bestSnap = snapPointToRoute(best.lat, best.lng, routePoints);
-    for (let i = 1; i < candidates.length; i++) {
-      const cand = candidates[i];
+    // Rank by: (1) inside course region, (2) house-number precision, (3) closest to course polyline
+    const scored = candidates.map((cand) => {
       const snap = snapPointToRoute(cand.lat, cand.lng, routePoints);
-      if (snap.offCourseMeters < bestSnap.offCourseMeters) {
-        best = cand;
-        bestSnap = snap;
+      return { cand, snap, inRegion: snap.offCourseMeters <= IN_REGION_MAX_METERS };
+    });
+    scored.sort((a, b) => {
+      if (a.inRegion !== b.inRegion) return a.inRegion ? -1 : 1;
+      if (a.cand.precisionRank !== b.cand.precisionRank) {
+        return b.cand.precisionRank - a.cand.precisionRank;
       }
-    }
+      return a.snap.offCourseMeters - b.snap.offCourseMeters;
+    });
 
+    const best = scored[0].cand;
+    const bestSnap = scored[0].snap;
+    const isApprox = requestedHouseNum !== null && best.precisionRank < PRECISION_EXACT_HOUSE;
     const cleanDisplay = formatCleanDisplayAddress(best.displayName, trimmed);
+
     saveCacheEntry(cacheKey, {
       displayAddress: cleanDisplay,
       latitude: best.lat,
       longitude: best.lng,
       savedAtMillis: Date.now(),
+      isApproximate: isApprox,
     });
 
     return {
@@ -371,7 +575,8 @@ export async function geocodeSingleAddress(args: {
         offCourseMeters: bestSnap.offCourseMeters,
         isOffCourse: bestSnap.isOffCourse,
         isFarFromCourse: bestSnap.isFarFromCourse,
-        sourceLabel: 'OpenStreetMap',
+        isApproximate: isApprox,
+        sourceLabel: best.sourceLabel,
         fromCache: false,
       },
     };
@@ -432,7 +637,9 @@ export async function geocodeBulkAddressList(args: {
         isFarFromCourse: m.isFarFromCourse,
         errorMessage: m.isFarFromCourse
           ? 'Far from race course — verify city/state or edit address'
-          : null,
+          : m.isApproximate
+            ? 'Approximate street match (house number not found) — verify pin on map'
+            : null,
       });
     } else {
       items.push({

@@ -166,7 +166,7 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 function spotCreatePayload(
-  spot: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>,
+  spot: Omit<ViewingSpot, 'id' | 'orderIndex' | 'createdAtMillis' | 'updatedAtMillis'>,
   orderIndex: number,
 ): Record<string, unknown> {
   const isBreak = spot.spotType === 'BREAK';
@@ -264,7 +264,14 @@ export class MilepostRepository {
     );
     return onSnapshot(
       q,
-      (snap) => onData(snap.docs.map((d) => mapSpot(d.id, d.data()))),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => mapSpot(d.id, d.data()))
+          .sort((a, b) =>
+            a.orderIndex !== b.orderIndex ? a.orderIndex - b.orderIndex : a.distanceKm - b.distanceKm,
+          );
+        onData(list);
+      },
       onError,
     );
   }
@@ -453,6 +460,30 @@ export class MilepostRepository {
     await updateDoc(doc(this.db, 'cheerPlans', args.planId), payload);
   }
 
+  async updatePlanCourseRoute(args: {
+    planId: string;
+    routePoints: RoutePoint[];
+    totalDistanceKm: number;
+  }): Promise<void> {
+    this.requireUser();
+    if (args.routePoints.length < 2) {
+      throw new Error('Imported route must contain at least 2 points.');
+    }
+    const trimmedPoints = args.routePoints.slice(0, 280).map((pt) => ({
+      lat: Number(pt.lat.toFixed(6)),
+      lng: Number(pt.lng.toFixed(6)),
+      km: Number(pt.km.toFixed(3)),
+    }));
+    const safeKm = clamp(Number(args.totalDistanceKm.toFixed(2)), 0.5, 99.5);
+    await updateDoc(doc(this.db, 'cheerPlans', args.planId), {
+      courseSource: 'GPX',
+      presetCourseId: '',
+      totalDistanceKm: safeKm,
+      routePoints: trimmedPoints,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   async replaceSpots(
     planId: string,
     existingSpotIds: string[],
@@ -501,6 +532,82 @@ export class MilepostRepository {
     const ref = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
     await setDoc(ref, spotCreatePayload(spot, spot.orderIndex));
     return ref.id;
+  }
+
+  async insertSpotAt(
+    planId: string,
+    spot: Omit<ViewingSpot, 'id' | 'orderIndex' | 'createdAtMillis' | 'updatedAtMillis'>,
+    existingOrderedSpots: ViewingSpot[],
+    insertIndex: number,
+  ): Promise<string> {
+    this.requireUser();
+    if (!spot.name.trim()) throw new Error('Spot name is required.');
+    const safeExisting = existingOrderedSpots.filter((s) => s.id.trim().length > 0);
+    const clampedIndex = clamp(Math.trunc(insertIndex), 0, Math.min(50, safeExisting.length));
+    const batch = writeBatch(this.db);
+    const newRef = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
+
+    batch.set(newRef, spotCreatePayload(spot, clampedIndex));
+
+    safeExisting.forEach((existing, oldIdx) => {
+      const nextIdx = clamp(oldIdx >= clampedIndex ? oldIdx + 1 : oldIdx, 0, 50);
+      if (existing.orderIndex !== nextIdx) {
+        batch.update(doc(this.db, 'cheerPlans', planId, 'spots', existing.id), {
+          orderIndex: nextIdx,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    await batch.commit();
+    return newRef.id;
+  }
+
+  async reorderSpots(planId: string, orderedSpots: ViewingSpot[]): Promise<void> {
+    this.requireUser();
+    const valid = orderedSpots.filter((s) => s.id.trim().length > 0).slice(0, 51);
+    if (valid.length === 0) return;
+    const batch = writeBatch(this.db);
+    let hasChanges = false;
+    valid.forEach((spot, idx) => {
+      const targetIndex = clamp(idx, 0, 50);
+      if (spot.orderIndex !== targetIndex) {
+        batch.update(doc(this.db, 'cheerPlans', planId, 'spots', spot.id), {
+          orderIndex: targetIndex,
+          updatedAt: serverTimestamp(),
+        });
+        hasChanges = true;
+      }
+    });
+    if (hasChanges) {
+      await batch.commit();
+    }
+  }
+
+  async updateSpotLocationsBatch(
+    planId: string,
+    updates: Array<{
+      spotId: string;
+      latitude: number;
+      longitude: number;
+      distanceKm: number;
+      address: string;
+    }>,
+  ): Promise<void> {
+    this.requireUser();
+    const valid = updates.filter((u) => u.spotId.trim().length > 0).slice(0, 50);
+    if (valid.length === 0) return;
+    const batch = writeBatch(this.db);
+    valid.forEach((u) => {
+      batch.update(doc(this.db, 'cheerPlans', planId, 'spots', u.spotId), {
+        latitude: clamp(u.latitude, -90, 90),
+        longitude: clamp(u.longitude, -180, 180),
+        distanceKm: clamp(u.distanceKm, 0, 100),
+        address: u.address.trim().slice(0, 160),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
   }
 
   async addBreakStop(args: {

@@ -20,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
@@ -86,7 +88,13 @@ fun AddPinOrAddressTabContent(
     schedule: List<ComputedSpotSchedule>,
     initialSpotType: SpotType = SpotType.CHEER,
     initialDistanceKm: Double? = null,
-    onAddByCourseMile: (name: String, distanceKm: Double, crowdNote: String, transitTip: String) -> Unit,
+    onAddByCourseMile: (
+        name: String,
+        distanceKm: Double,
+        crowdNote: String,
+        transitTip: String,
+        insertIndex: Int?
+    ) -> Unit,
     onAddByAddress: (
         name: String,
         address: String,
@@ -95,7 +103,8 @@ fun AddPinOrAddressTabContent(
         longitude: Double,
         spotType: SpotType,
         crowdNote: String,
-        transitTip: String
+        transitTip: String,
+        insertIndex: Int?
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -123,11 +132,8 @@ fun AddPinOrAddressTabContent(
     var note by remember { mutableStateOf("") }
     var transitTip by remember { mutableStateOf("") }
 
-    // Optional cheer stop anchor when adding Parking
-    val cheerSpots = remember(schedule) {
-        schedule.filter { it.spot.isCheerStop() }.map { it.spot }
-    }
-    var anchorBeforeSpotId by remember { mutableStateOf<String?>(null) }
+    // Optional explicit itinerary position (null = Auto by course mile, 0 = Start, k = After #k)
+    var insertAtIndex by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(plan.presetCourseId, routePoints) {
         regionHint = AddressGeocoder.resolveCourseRegionHint(
@@ -388,30 +394,6 @@ fun AddPinOrAddressTabContent(
                 }
             }
 
-            if (spotType == SpotType.PARKING && cheerSpots.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Optional: Park Before Which Cheer Stop?", style = MaterialTheme.typography.labelLarge)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = anchorBeforeSpotId == null,
-                            onClick = { anchorBeforeSpotId = null },
-                            label = { Text("Auto (Nearest Mile)") }
-                        )
-                        cheerSpots.forEachIndexed { idx, cheer ->
-                            FilterChip(
-                                selected = anchorBeforeSpotId == cheer.id,
-                                onClick = { anchorBeforeSpotId = cheer.id },
-                                label = { Text("#${idx + 1} · ${cheer.name.take(18)}") }
-                            )
-                        }
-                    }
-                }
-            }
         } else {
             Column {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -427,6 +409,74 @@ fun AddPinOrAddressTabContent(
                     onValueChange = { distanceKm = it.toDouble() },
                     valueRange = 0.5f..maxKm.toFloat()
                 )
+            }
+        }
+
+        if (schedule.isNotEmpty()) {
+            val previewKm = if (useAddressLookup) resolvedMatch?.snappedDistanceKm else distanceKm
+            val autoSlotNumber = remember(schedule, previewKm) {
+                if (previewKm == null) null
+                else {
+                    val idx = schedule.indexOfFirst { it.spot.distanceKm > previewKm }
+                    (if (idx >= 0) idx else schedule.size) + 1
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Itinerary Order",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    text = when {
+                        insertAtIndex == null && autoSlotNumber != null ->
+                            "Auto-placing at stop #$autoSlotNumber by course mile — or pick a custom slot below."
+                        insertAtIndex == null ->
+                            "Auto-places by course mile, or pick an exact slot in your itinerary."
+                        insertAtIndex == 0 ->
+                            "Will be placed 1st at the start of your itinerary."
+                        else ->
+                            "Will be placed as stop #${insertAtIndex!! + 1} in your itinerary."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = insertAtIndex == null,
+                        onClick = { insertAtIndex = null },
+                        label = {
+                            Text(
+                                if (autoSlotNumber != null) "Auto (#$autoSlotNumber)" else "Auto (By Mile)"
+                            )
+                        },
+                        modifier = Modifier.testTag("insert_order_auto")
+                    )
+                    FilterChip(
+                        selected = insertAtIndex == 0,
+                        onClick = { insertAtIndex = 0 },
+                        label = { Text("1st (Start)") },
+                        modifier = Modifier.testTag("insert_order_start")
+                    )
+                    schedule.forEachIndexed { idx, item ->
+                        val typePrefix = when {
+                            item.isParkingStop -> "P · "
+                            item.isBreakStop -> "Break · "
+                            else -> ""
+                        }
+                        val targetSlot = idx + 1
+                        FilterChip(
+                            selected = insertAtIndex == targetSlot,
+                            onClick = { insertAtIndex = targetSlot },
+                            label = { Text("After #${idx + 1} · $typePrefix${item.spot.name.take(16)}") },
+                            modifier = Modifier.testTag("insert_order_after_$idx")
+                        )
+                    }
+                }
             }
         }
 
@@ -481,12 +531,6 @@ fun AddPinOrAddressTabContent(
             onClick = {
                 if (useAddressLookup) {
                     val match = resolvedMatch ?: return@Button
-                    val anchoredKm = if (spotType == SpotType.PARKING && anchorBeforeSpotId != null) {
-                        val targetCheer = cheerSpots.firstOrNull { it.id == anchorBeforeSpotId }
-                        if (targetCheer != null) (targetCheer.distanceKm - 0.03).coerceAtLeast(0.05) else match.snappedDistanceKm
-                    } else {
-                        match.snappedDistanceKm
-                    }
                     val tip = if (transitTip.isNotBlank()) {
                         transitTip
                     } else if (match.isOffCourse) {
@@ -497,15 +541,16 @@ fun AddPinOrAddressTabContent(
                     onAddByAddress(
                         name.trim().ifBlank { match.suggestedName },
                         match.displayAddress,
-                        anchoredKm,
+                        match.snappedDistanceKm,
                         match.latitude,
                         match.longitude,
                         spotType,
                         note,
-                        tip
+                        tip,
+                        insertAtIndex
                     )
                 } else {
-                    onAddByCourseMile(name, distanceKm, note, transitTip)
+                    onAddByCourseMile(name, distanceKm, note, transitTip, insertAtIndex)
                 }
             },
             enabled = canSubmit,
@@ -706,6 +751,7 @@ fun BulkAddressImportTabContent(
             previewItems.forEachIndexed { idx, item ->
                 BulkPreviewRowCard(
                     index = idx,
+                    totalCount = previewItems.size,
                     item = item,
                     useMiles = plan.useMiles,
                     isRetrying = retryingItemId == item.id,
@@ -719,6 +765,22 @@ fun BulkAddressImportTabContent(
                     onToggleType = { newType ->
                         previewItems = previewItems.map {
                             if (it.id == item.id) it.copy(spotType = newType) else it
+                        }
+                    },
+                    onMoveUp = {
+                        if (idx > 0) {
+                            val mutable = previewItems.toMutableList()
+                            val moved = mutable.removeAt(idx)
+                            mutable.add(idx - 1, moved)
+                            previewItems = mutable
+                        }
+                    },
+                    onMoveDown = {
+                        if (idx < previewItems.lastIndex) {
+                            val mutable = previewItems.toMutableList()
+                            val moved = mutable.removeAt(idx)
+                            mutable.add(idx + 1, moved)
+                            previewItems = mutable
                         }
                     },
                     onRetryAddress = { updatedQuery ->
@@ -807,6 +869,7 @@ fun BulkAddressImportTabContent(
 @Composable
 private fun BulkPreviewRowCard(
     index: Int,
+    totalCount: Int,
     item: BulkAddressPreviewItem,
     useMiles: Boolean,
     isRetrying: Boolean,
@@ -814,6 +877,8 @@ private fun BulkPreviewRowCard(
     parkingContainer: androidx.compose.ui.graphics.Color,
     onToggleSelected: (Boolean) -> Unit,
     onToggleType: (SpotType) -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onRetryAddress: (String) -> Unit
 ) {
     var retryText by remember(item.id, item.queryAddress) { mutableStateOf(item.queryAddress) }
@@ -854,7 +919,7 @@ private fun BulkPreviewRowCard(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = item.name,
+                        text = "#${index + 1} · ${item.name}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -871,6 +936,36 @@ private fun BulkPreviewRowCard(
                             style = MilepostTextStyles.TelemetrySmall,
                             color = if (isParking) parkingAccent else MaterialTheme.colorScheme.primary
                         )
+                    }
+                }
+                if (totalCount > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        IconButton(
+                            onClick = onMoveUp,
+                            enabled = index > 0,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("bulk_move_up_$index")
+                        ) {
+                            Icon(
+                                Icons.Filled.ArrowUpward,
+                                contentDescription = "Move stop #${index + 1} up",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onMoveDown,
+                            enabled = index < totalCount - 1,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("bulk_move_down_$index")
+                        ) {
+                            Icon(
+                                Icons.Filled.ArrowDownward,
+                                contentDescription = "Move stop #${index + 1} down",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

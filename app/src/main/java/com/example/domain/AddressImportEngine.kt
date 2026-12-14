@@ -206,4 +206,44 @@ object AddressImportEngine {
         }
         return result
     }
+
+    private val LEADING_HOUSE_NUMBER_REGEX = Regex("^\\d+[a-zA-Z]?\\s+")
+
+    /**
+     * Counts saved non-break stops whose stored pin coordinates or course-mile markers
+     * have drifted out of sync with [routePoints] (e.g. after a course preset update
+     * or an official GPX/KML import).
+     */
+    fun countStalePins(
+        spots: List<ViewingSpot>,
+        routePoints: List<RoutePoint>
+    ): Int {
+        if (routePoints.size < 2) return 0
+        val maxKm = routePoints.last().km.coerceAtLeast(1.0)
+        var staleCount = 0
+        for (spot in spots) {
+            if (spot.isBreakStop()) continue
+            val isAddressOrParking = spot.isParkingStop() ||
+                spot.address.isNotBlank() ||
+                LEADING_HOUSE_NUMBER_REGEX.containsMatchIn(spot.name.trim())
+
+            if (isAddressOrParking) {
+                val snap = snapPointToRoute(spot.latitude, spot.longitude, routePoints)
+                if (!snap.isFarFromCourse && kotlin.math.abs(snap.snappedDistanceKm - spot.distanceKm) > 0.35) {
+                    staleCount++
+                }
+            } else {
+                val safeKm = spot.distanceKm.coerceIn(0.0, maxKm)
+                val expected = ViewingSpotOptimizer.interpolatePointAtKm(routePoints, safeKm)
+                val driftMeters = ViewingSpotOptimizer.haversineKm(
+                    spot.latitude, spot.longitude,
+                    expected.lat, expected.lng
+                ) * 1000.0
+                if (driftMeters > 120.0) {
+                    staleCount++
+                }
+            }
+        }
+        return staleCount
+    }
 }

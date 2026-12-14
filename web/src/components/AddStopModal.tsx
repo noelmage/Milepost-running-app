@@ -64,6 +64,7 @@ interface AddStopModalProps {
     longitude: number;
     crowdNote: string;
     transitTip: string;
+    insertIndex: number | null;
   }) => Promise<void>;
   onAddAddressSpot: (spot: SingleAddressSpotPayload) => Promise<void>;
   onImportBulkStops: (
@@ -79,6 +80,7 @@ interface AddStopModalProps {
     plannedStayMinutes: number;
     plannedStartEpochMillis: number;
     note: string;
+    insertIndex: number | null;
   }) => Promise<void>;
 }
 
@@ -306,6 +308,19 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
       lng = res.location.longitude;
     }
 
+    let breakInsertIndex: number | null = null;
+    if (anchorIndex < 0) {
+      breakInsertIndex = 0;
+    } else {
+      const anchorSpotId = cheerScheduleItems[anchorIndex]?.spot.id;
+      const scheduleIdx = anchorSpotId
+        ? schedule.findIndex((item) => item.spot.id === anchorSpotId)
+        : -1;
+      if (scheduleIdx >= 0) {
+        breakInsertIndex = scheduleIdx + 1;
+      }
+    }
+
     setBusy(true);
     try {
       await onAddBreakStop({
@@ -317,6 +332,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
         plannedStayMinutes: stayMinutes,
         plannedStartEpochMillis: meetupEpochMillis,
         note: breakNote.trim(),
+        insertIndex: breakInsertIndex,
       });
       onClose();
     } catch (err) {

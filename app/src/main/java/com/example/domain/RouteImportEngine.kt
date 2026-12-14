@@ -47,7 +47,11 @@ object RouteImportEngine {
         return mid.takeIf { MAP_ID_REGEX.matches(it) }
     }
 
-    fun fetchGoogleMyMaps(rawUrl: String, cacheDirectory: File): Result<ParsedGpxCourse> {
+    fun fetchGoogleMyMaps(
+        rawUrl: String,
+        cacheDirectory: File,
+        maxPoints: Int = 96
+    ): Result<ParsedGpxCourse> {
         val mapId = extractGoogleMyMapsId(rawUrl)
             ?: return Result.failure(
                 IllegalArgumentException(
@@ -102,7 +106,7 @@ object RouteImportEngine {
                     val bytes = readBoundedBytes(conn.inputStream, MAX_IMPORT_BYTES)
                         ?: return Result.failure(IllegalArgumentException("Map file exceeds the 5 MB safety limit."))
 
-                    return parseBytes(bytes, cacheDirectory, fallbackName = "Google My Maps Course")
+                    return parseBytes(bytes, cacheDirectory, fallbackName = "Google My Maps Course", maxPoints = maxPoints)
                 } finally {
                     conn.disconnect()
                 }
@@ -118,14 +122,20 @@ object RouteImportEngine {
     fun parseStream(
         inputStream: InputStream,
         cacheDirectory: File,
-        fallbackName: String = "Imported Route"
+        fallbackName: String = "Imported Route",
+        maxPoints: Int = 96
     ): Result<ParsedGpxCourse> {
         val bytes = readBoundedBytes(inputStream, MAX_IMPORT_BYTES)
             ?: return Result.failure(IllegalArgumentException("Route file exceeds the 5 MB size limit."))
-        return parseBytes(bytes, cacheDirectory, fallbackName)
+        return parseBytes(bytes, cacheDirectory, fallbackName, maxPoints)
     }
 
-    private fun parseBytes(rawBytes: ByteArray, cacheDirectory: File, fallbackName: String): Result<ParsedGpxCourse> {
+    private fun parseBytes(
+        rawBytes: ByteArray,
+        cacheDirectory: File,
+        fallbackName: String,
+        maxPoints: Int = 96
+    ): Result<ParsedGpxCourse> {
         if (rawBytes.size < 16) {
             return Result.failure(IllegalArgumentException("Selected route file appears to be empty."))
         }
@@ -140,10 +150,10 @@ object RouteImportEngine {
         val headerSnippet = String(xmlBytes, 0, minOf(xmlBytes.size, 600), Charsets.UTF_8).lowercase()
         return when {
             headerSnippet.contains("<kml") || headerSnippet.contains("<placemark") || headerSnippet.contains("<linestring") -> {
-                parseKml(ByteArrayInputStream(xmlBytes), fallbackName)
+                parseKml(ByteArrayInputStream(xmlBytes), fallbackName, maxPoints)
             }
             headerSnippet.contains("<gpx") || headerSnippet.contains("<trkpt") || headerSnippet.contains("<rtept") -> {
-                GpxRouteParser.parse(ByteArrayInputStream(xmlBytes), fallbackName)
+                GpxRouteParser.parse(ByteArrayInputStream(xmlBytes), fallbackName, maxPoints)
             }
             headerSnippet.contains("<html") || headerSnippet.contains("<!doctype html") -> {
                 Result.failure(
@@ -152,8 +162,8 @@ object RouteImportEngine {
             }
             else -> {
                 // Attempt KML first, fall back to GPX
-                parseKml(ByteArrayInputStream(xmlBytes), fallbackName).recoverCatching {
-                    GpxRouteParser.parse(ByteArrayInputStream(xmlBytes), fallbackName).getOrThrow()
+                parseKml(ByteArrayInputStream(xmlBytes), fallbackName, maxPoints).recoverCatching {
+                    GpxRouteParser.parse(ByteArrayInputStream(xmlBytes), fallbackName, maxPoints).getOrThrow()
                 }
             }
         }
@@ -172,7 +182,11 @@ object RouteImportEngine {
         val lng: Double
     )
 
-    private fun parseKml(inputStream: InputStream, fallbackName: String): Result<ParsedGpxCourse> {
+    private fun parseKml(
+        inputStream: InputStream,
+        fallbackName: String,
+        maxPoints: Int = 96
+    ): Result<ParsedGpxCourse> {
         return try {
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
@@ -302,7 +316,7 @@ object RouteImportEngine {
                 return Result.failure(IllegalArgumentException("Imported route distance is too short (under 0.5 km)."))
             }
 
-            val downsampled = downsample(fullPoints, maxPoints = 96)
+            val downsampled = downsample(fullPoints, maxPoints = maxPoints.coerceIn(20, 280))
             val candidates = buildKmlCandidates(downsampled, pointMarkers, totalKm)
             val cleanName = (docName ?: tracks.maxByOrNull { it.lengthKm }?.name ?: fallbackName)
                 .trim()
@@ -404,15 +418,8 @@ object RouteImportEngine {
         return total
     }
 
-    private fun downsample(points: List<RoutePoint>, maxPoints: Int): List<RoutePoint> {
-        if (points.size <= maxPoints) return points
-        val out = mutableListOf<RoutePoint>()
-        val step = (points.size - 1).toDouble() / (maxPoints - 1)
-        for (i in 0 until maxPoints) {
-            out.add(points[(i * step).roundToInt().coerceIn(0, points.lastIndex)])
-        }
-        return out
-    }
+    private fun downsample(points: List<RoutePoint>, maxPoints: Int): List<RoutePoint> =
+        GpxRouteParser.simplifyRoutePoints(points, maxPoints)
 
     private fun buildKmlCandidates(
         points: List<RoutePoint>,

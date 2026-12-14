@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,14 +17,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -42,18 +50,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.CheerPlan
+import com.example.domain.CourseSource
 import com.example.domain.FinishTimePaceResult
 import com.example.domain.PaceGoalCalculator
+import com.example.domain.ParsedGpxCourse
 import com.example.domain.RaceFormatters
+import com.example.domain.RouteImportEngine
 import com.example.ui.components.DistanceUnitToggle
 import com.example.ui.components.EditorialSectionKicker
 import com.example.ui.theme.MilepostTextStyles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import kotlin.math.roundToInt
 
@@ -62,7 +78,9 @@ import kotlin.math.roundToInt
 fun EditPlanDetailsSheet(
     plan: CheerPlan,
     isOrganizer: Boolean,
+    currentRoutePointCount: Int = 0,
     onDismiss: () -> Unit,
+    onReplaceCourseRoute: ((ParsedGpxCourse) -> Unit)? = null,
     onSave: (
         raceName: String,
         runnerName: String,
@@ -72,6 +90,52 @@ fun EditPlanDetailsSheet(
         useMiles: Boolean
     ) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var importingRoute by remember { mutableStateOf(false) }
+    var routeImportError by remember { mutableStateOf<String?>(null) }
+    var pendingImportedCourse by remember { mutableStateOf<ParsedGpxCourse?>(null) }
+    var showMyMapsInput by remember { mutableStateOf(false) }
+    var myMapsUrl by remember { mutableStateOf("") }
+
+    val routeFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingRoute = true
+        routeImportError = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: return@withContext Result.failure<ParsedGpxCourse>(
+                            IllegalArgumentException("Could not open the selected route file.")
+                        )
+                    stream.use {
+                        RouteImportEngine.parseStream(
+                            inputStream = it,
+                            cacheDirectory = context.cacheDir,
+                            fallbackName = plan.raceName.ifBlank { "Imported Course" },
+                            maxPoints = 240
+                        )
+                    }
+                } catch (e: Exception) {
+                    Result.failure(IllegalArgumentException(e.localizedMessage ?: "Could not read route file."))
+                }
+            }
+            importingRoute = false
+            result.fold(
+                onSuccess = { parsed ->
+                    pendingImportedCourse = parsed
+                    routeImportError = null
+                },
+                onFailure = { err ->
+                    routeImportError = err.message ?: "Could not parse the selected GPX/KML file."
+                }
+            )
+        }
+    }
+
     val canEditStartTime = !plan.startTimeSetBySplit
     val initialCalendar = remember(plan.waveStartEpochMillis) {
         Calendar.getInstance().apply {
@@ -475,6 +539,213 @@ fun EditPlanDetailsSheet(
                                         style = MilepostTextStyles.TelemetrySmall,
                                         color = MaterialTheme.colorScheme.secondary
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (onReplaceCourseRoute != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Route,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    EditorialSectionKicker("Official Course Route")
+                                    val sourceLabel = if (plan.parsedCourseSource() == CourseSource.GPX) {
+                                        "Custom GPX/KML"
+                                    } else {
+                                        "Built-in Preset"
+                                    }
+                                    val ptsLabel = if (currentRoutePointCount > 0) " · $currentRoutePointCount pts" else ""
+                                    Text(
+                                        text = "$sourceLabel · ${RaceFormatters.formatDistance(plan.totalDistanceKm, useMiles)}$ptsLabel",
+                                        style = MilepostTextStyles.TelemetrySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Import your race's official .gpx, .kml, .kmz file or public Google My Maps link for exact certified mile markers. Existing stops auto re-sync.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { routeFileLauncher.launch(arrayOf("*/*")) },
+                                    enabled = !importingRoute,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("edit_import_gpx_file_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.UploadFile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("GPX / KML")
+                                }
+                                OutlinedButton(
+                                    onClick = { showMyMapsInput = !showMyMapsInput },
+                                    enabled = !importingRoute,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("edit_toggle_mymaps_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Link,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("My Maps URL")
+                                }
+                            }
+
+                            if (showMyMapsInput) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = myMapsUrl,
+                                        onValueChange = { myMapsUrl = it },
+                                        enabled = !importingRoute,
+                                        label = { Text("Google My Maps link") },
+                                        placeholder = { Text("https://www.google.com/maps/d/...") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("edit_mymaps_url_input")
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (myMapsUrl.isBlank()) return@Button
+                                            importingRoute = true
+                                            routeImportError = null
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    RouteImportEngine.fetchGoogleMyMaps(
+                                                        rawUrl = myMapsUrl,
+                                                        cacheDirectory = context.cacheDir,
+                                                        maxPoints = 240
+                                                    )
+                                                }
+                                                importingRoute = false
+                                                res.fold(
+                                                    onSuccess = { parsed ->
+                                                        pendingImportedCourse = parsed
+                                                        routeImportError = null
+                                                    },
+                                                    onFailure = { err ->
+                                                        routeImportError = err.message ?: "Could not load Google My Maps link."
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        enabled = !importingRoute && myMapsUrl.isNotBlank(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .height(52.dp)
+                                            .testTag("edit_fetch_mymaps_button")
+                                    ) {
+                                        Text("Load")
+                                    }
+                                }
+                            }
+
+                            if (importingRoute) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text(
+                                        text = "Parsing official route geometry…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            routeImportError?.let { errMsg ->
+                                Text(
+                                    text = errMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            pendingImportedCourse?.let { parsed ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.secondary
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = parsed.name,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                )
+                                                Text(
+                                                    text = "${RaceFormatters.formatDistance(parsed.totalDistanceKm, useMiles)} · ${parsed.routePoints.size} street points ready",
+                                                    style = MilepostTextStyles.TelemetrySmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = { onReplaceCourseRoute(parsed) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("apply_official_route_button")
+                                        ) {
+                                            Text("Apply Official Route & Re-sync Pins")
+                                        }
+                                    }
                                 }
                             }
                         }

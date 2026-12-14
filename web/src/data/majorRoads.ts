@@ -1,13 +1,13 @@
 import { RoutePoint } from '../domain/models';
 
-export type RoadTier = 'MOTORWAY' | 'TRUNK' | 'PRIMARY' | 'SECONDARY';
+export type RoadTier = 'MOTORWAY' | 'TRUNK' | 'PRIMARY' | 'SECONDARY' | 'TERTIARY';
 
 export interface RoadPolyline {
   tier: RoadTier;
   points: [number, number][]; // [lat, lng]
 }
 
-const CACHE_PREFIX = 'milepost_osm_roads_v1_';
+const CACHE_PREFIX = 'milepost_osm_roads_v2_';
 const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const OVERPASS_ENDPOINTS = [
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
@@ -49,7 +49,8 @@ function classifyTier(highway: string): RoadTier | null {
   if (highway === 'motorway' || highway === 'motorway_link') return 'MOTORWAY';
   if (highway === 'trunk' || highway === 'trunk_link') return 'TRUNK';
   if (highway === 'primary' || highway === 'primary_link') return 'PRIMARY';
-  if (highway === 'secondary') return 'SECONDARY';
+  if (highway === 'secondary' || highway === 'secondary_link') return 'SECONDARY';
+  if (highway === 'tertiary' || highway === 'tertiary_link') return 'TERTIARY';
   return null;
 }
 
@@ -115,11 +116,11 @@ async function queryEndpoint(endpoint: string, query: string): Promise<RoadPolyl
       const tier = classifyTier(el.tags?.highway ?? '');
       if (!tier || !el.geometry || el.geometry.length < 2) continue;
       const rawPts: [number, number][] = el.geometry.map((g) => [g.lat, g.lon]);
-      const simplified = simplifyDouglasPeucker(rawPts, 0.00045);
+      const simplified = simplifyDouglasPeucker(rawPts, 0.00010);
       if (simplified.length >= 2) {
         roads.push({ tier, points: simplified });
       }
-      if (roads.length >= 900) break;
+      if (roads.length >= 1800) break;
     }
     return roads;
   } finally {
@@ -151,7 +152,12 @@ export async function loadMajorRoadsForRoute(
   }
 
   const bbox = `${bounds.minLat.toFixed(4)},${bounds.minLng.toFixed(4)},${bounds.maxLat.toFixed(4)},${bounds.maxLng.toFixed(4)}`;
-  const query = `[out:json][timeout:8];(way["highway"~"^(motorway|trunk|primary|secondary)$"](${bbox}););out geom qt 900;`;
+  const maxSpan = Math.max(bounds.maxLat - bounds.minLat, bounds.maxLng - bounds.minLng);
+  const highwayRegex =
+    maxSpan <= 0.25
+      ? '^(motorway|trunk|primary|secondary|tertiary)$'
+      : '^(motorway|trunk|primary|secondary)$';
+  const query = `[out:json][timeout:10];(way["highway"~"${highwayRegex}"](${bbox}););out geom qt 1800;`;
 
   try {
     const roads = await Promise.any(OVERPASS_ENDPOINTS.map((ep) => queryEndpoint(ep, query)));

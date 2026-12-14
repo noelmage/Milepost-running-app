@@ -161,4 +161,218 @@ class AddressAndParkingTest {
         )
         assertEquals("cheer2", telemetry.nextSpot?.spot?.id)
     }
+
+    @Test
+    fun computeSchedule_respectsExplicitOrderIndexEvenWhenDistanceIsOutOfOrder() {
+        val waveStart = 1_700_000_000_000L
+        val plan = CheerPlan(
+            id = "p2",
+            raceName = "Rocket City Marathon",
+            totalDistanceKm = 42.195,
+            waveStartEpochMillis = waveStart,
+            targetPaceSecPerKm = 300,
+            travelMode = TravelMode.TRANSIT_WALK.name,
+            trafficLevel = TrafficLevel.MODERATE.name,
+            arrivalBufferMinutes = 10
+        )
+
+        // Parking pin snapped at km 10.5 (past the finish cheer at km 10.0),
+        // but explicitly placed at orderIndex = 1 BEFORE Finish Line (orderIndex = 2)
+        val cheer1 = ViewingSpot(
+            id = "c1",
+            orderIndex = 0,
+            name = "Mile 2 Cheer",
+            distanceKm = 2.0,
+            latitude = 34.7250,
+            longitude = -86.5640,
+            spotType = SpotType.CHEER.name
+        )
+        val parkingBeforeFinish = ViewingSpot(
+            id = "p_finish",
+            orderIndex = 1,
+            name = "682 St Clair Parking",
+            distanceKm = 10.5,
+            latitude = 34.7300,
+            longitude = -86.4760,
+            spotType = SpotType.PARKING.name
+        )
+        val finishCheer = ViewingSpot(
+            id = "c_finish",
+            orderIndex = 2,
+            name = "Finish Line",
+            distanceKm = 10.0,
+            latitude = 34.7250,
+            longitude = -86.4760,
+            spotType = SpotType.CHEER.name
+        )
+
+        // Pass in shuffled input order to prove sorting uses orderIndex first
+        val schedule = PaceProjectionEngine.computeSchedule(
+            plan = plan,
+            spots = listOf(finishCheer, parkingBeforeFinish, cheer1),
+            splits = emptyList(),
+            effectiveElapsedSeconds = 0
+        )
+
+        assertEquals(listOf("c1", "p_finish", "c_finish"), schedule.map { it.spot.id })
+        assertEquals("Finish Line", schedule[1].nextAttendedCheerSpotName)
+        assertTrue(schedule[2].inboundFromParking)
+        assertEquals("682 St Clair Parking", schedule[2].previousAttendedSpotName)
+    }
+
+    @Test
+    fun rocketCityPresetCourse_alignsWithHuntsvilleCheerStreetsInOrder() {
+        val route = PresetMarathonCourses.rocketCity.routePoints
+        assertTrue("Rocket City route should have detailed street waypoints", route.size >= 70)
+
+        // Verify raw unscaled polyline length is close to 42.195 km (no 1.6x stretching)
+        var rawKm = 0.0
+        for (i in 1 until route.size) {
+            rawKm += ViewingSpotOptimizer.haversineKm(
+                route[i - 1].lat, route[i - 1].lng,
+                route[i].lat, route[i].lng
+            )
+        }
+        assertTrue("Rocket City raw length should be ~42.2 km (was $rawKm km)", rawKm in 41.0..43.5)
+
+        // Regression check: Mile 14.1 must pin to PCM5+8V8 (34.73328, -86.59032), Monroe & Holmes
+        val mile141 = ViewingSpotOptimizer.interpolatePointAtKm(route, 14.1 * 1.60934)
+        val distFromPcm5Meters = ViewingSpotOptimizer.haversineKm(
+            mile141.lat, mile141.lng,
+            34.73328, -86.59032
+        ) * 1000.0
+        assertTrue(
+            "Mile 14.1 should pin within 50m of PCM5+8V8 (was ${distFromPcm5Meters}m)",
+            distFromPcm5Meters < 50.0
+        )
+
+        // Real Huntsville coordinates for the 8 cheer/parking stops in order
+        val stops = listOf(
+            Triple("508 Madison Street SE", 34.7271, -86.5838),
+            Triple("1413 McClung Ave SE", 34.7299, -86.5634),
+            Triple("2250 Oakwood Ave NE", 34.7484, -86.5507),
+            Triple("401 Pratt Ave NE", 34.7391, -86.5824),
+            Triple("3414 Governors Drive SW", 34.72115, -86.6134),
+            Triple("5000 Technology Drive NW", 34.7189, -86.6467), // off-course parking walk
+            Triple("2305 Jordan Lane SW", 34.7075, -86.6062),
+            Triple("682 St Clair Ave SW", 34.7222, -86.5896) // finish parking garage near St Clair
+        )
+
+        val snappedKms = mutableListOf<Double>()
+        stops.forEachIndexed { idx, (label, lat, lng) ->
+            val snap = AddressImportEngine.snapPointToRoute(lat, lng, route)
+            snappedKms.add(snap.snappedDistanceKm)
+            when (idx) {
+                5 -> assertTrue("$label should be walkable (< 1200m)", snap.offCourseMeters < 1200.0)
+                7 -> assertTrue("$label parking should be within a block of the finish approach (< 100m)", snap.offCourseMeters < 100.0)
+                else -> assertTrue(
+                    "$label should sit right by the route street (was ${snap.offCourseMeters}m)",
+                    snap.offCourseMeters < 50.0
+                )
+            }
+        }
+
+        // All 8 stops must progress monotonically along the marathon course
+        for (i in 1 until snappedKms.size) {
+            assertTrue(
+                "Stop $i (${stops[i].first}, ${snappedKms[i]} km) should follow stop ${i - 1} (${snappedKms[i - 1]} km)",
+                snappedKms[i] > snappedKms[i - 1]
+            )
+        }
+    }
+
+    @Test
+    fun addressGeocoderHelpers_extractHouseNumberAndStripUsDirectionalSuffix() {
+        assertEquals("2250", com.example.data.AddressGeocoder.extractRequestedHouseNumber("2250 Oakwood Ave SE"))
+        assertEquals("508", com.example.data.AddressGeocoder.extractRequestedHouseNumber("508 Madison Street SE"))
+        assertEquals(null, com.example.data.AddressGeocoder.extractRequestedHouseNumber("Big Spring Park"))
+
+        assertEquals(
+            "2250 Oakwood Ave",
+            com.example.data.AddressGeocoder.stripUsDirectionalSuffix("2250 Oakwood Ave SE")
+        )
+        assertEquals(
+            "3414 Governors Drive",
+            com.example.data.AddressGeocoder.stripUsDirectionalSuffix("3414 Governors Drive SW")
+        )
+        assertEquals(
+            null,
+            com.example.data.AddressGeocoder.stripUsDirectionalSuffix("Big Spring Park, Huntsville, AL")
+        )
+    }
+
+    @Test
+    fun gpxSimplifyRoutePoints_preservesSharpCornersWithinPointCap() {
+        // 200-point L-shaped city route: east along lat=34.7250, sharp 90° turn north at lng=-86.5500
+        val dense = mutableListOf<RoutePoint>()
+        var km = 0.0
+        for (i in 0..100) {
+            val lng = -86.6000 + i * 0.0005
+            val pt = RoutePoint(lat = 34.7250, lng = lng, km = km)
+            if (dense.isNotEmpty()) {
+                km += ViewingSpotOptimizer.haversineKm(dense.last().lat, dense.last().lng, pt.lat, pt.lng)
+            }
+            dense.add(pt.copy(km = km))
+        }
+        for (i in 1..100) {
+            val lat = 34.7250 + i * 0.0005
+            val prev = dense.last()
+            km += ViewingSpotOptimizer.haversineKm(prev.lat, prev.lng, lat, -86.5500)
+            dense.add(RoutePoint(lat = lat, lng = -86.5500, km = km))
+        }
+
+        val simplified = GpxRouteParser.simplifyRoutePoints(dense, maxPoints = 96)
+        assertTrue(simplified.size <= 96)
+        assertEquals(dense.first(), simplified.first())
+        assertEquals(dense.last(), simplified.last())
+
+        // The 90° corner (34.7250, -86.5500) must remain accurately on the simplified polyline
+        val cornerSnap = AddressImportEngine.snapPointToRoute(34.7250, -86.5500, simplified)
+        assertTrue(
+            "Sharp 90° street corner should be preserved within 25m (was ${cornerSnap.offCourseMeters}m)",
+            cornerSnap.offCourseMeters < 25.0
+        )
+    }
+
+    @Test
+    fun cheerPlanResolvedRoutePoints_prefersLivePresetAndDetectsStaleMile28Pin() {
+        val staleCachedDocPoints = listOf(
+            RoutePoint(34.7260, -86.5910, 0.0).toFirestoreMap(),
+            RoutePoint(34.7306, -86.5861, 4.5).toFirestoreMap(), // Old PCJ7+6H2 Courthouse Square at Mile 2.8
+            RoutePoint(34.7262, -86.5912, 42.195).toFirestoreMap()
+        )
+        val presetPlan = CheerPlan(
+            id = "rcm-stored",
+            raceName = "Rocket City Marathon",
+            courseSource = CourseSource.PRESET.name,
+            presetCourseId = "rocket_city",
+            totalDistanceKm = 42.195,
+            routePoints = staleCachedDocPoints
+        )
+
+        // Stored PRESET plan must resolve to the updated 80-point preset, ignoring stale cached Firestore points
+        val resolvedPreset = presetPlan.resolvedRoutePoints()
+        assertEquals(PresetMarathonCourses.rocketCity.routePoints.size, resolvedPreset.size)
+
+        // Imported GPX plan must preserve its stored routePoints
+        val gpxPlan = presetPlan.copy(courseSource = CourseSource.GPX.name, presetCourseId = "")
+        assertEquals(3, gpxPlan.resolvedRoutePoints().size)
+
+        // Old Spot 1 at Mile 2.8 (4.5 km) pinned to PCJ7+6H2 (34.7306, -86.5861) must be flagged as stale
+        val staleSpot1 = ViewingSpot(
+            id = "spot1",
+            orderIndex = 0,
+            name = "Downtown Courthouse Square",
+            distanceKm = 4.5,
+            latitude = 34.7306,
+            longitude = -86.5861,
+            spotType = SpotType.CHEER.name
+        )
+        assertEquals(1, AddressImportEngine.countStalePins(listOf(staleSpot1), resolvedPreset))
+
+        // After re-syncing to interpolated Mile 2.8 on the updated course, stale count drops to 0
+        val resyncedPt = ViewingSpotOptimizer.interpolatePointAtKm(resolvedPreset, 4.5)
+        val fixedSpot1 = staleSpot1.copy(latitude = resyncedPt.lat, longitude = resyncedPt.lng)
+        assertEquals(0, AddressImportEngine.countStalePins(listOf(fixedSpot1), resolvedPreset))
+    }
 }

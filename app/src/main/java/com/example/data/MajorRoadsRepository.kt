@@ -28,10 +28,11 @@ import kotlin.math.hypot
 import kotlin.math.max
 
 enum class RoadClass(val drawOrder: Int) {
-    SECONDARY(0),
-    PRIMARY(1),
-    TRUNK(2),
-    MOTORWAY(3);
+    TERTIARY(0),
+    SECONDARY(1),
+    PRIMARY(2),
+    TRUNK(3),
+    MOTORWAY(4);
 
     companion object {
         fun fromOsmHighway(highway: String): RoadClass? = when (highway) {
@@ -39,10 +40,11 @@ enum class RoadClass(val drawOrder: Int) {
             "trunk", "trunk_link" -> TRUNK
             "primary", "primary_link" -> PRIMARY
             "secondary", "secondary_link" -> SECONDARY
+            "tertiary", "tertiary_link" -> TERTIARY
             else -> null
         }
 
-        fun fromCode(code: Int): RoadClass = entries.firstOrNull { it.drawOrder == code } ?: SECONDARY
+        fun fromCode(code: Int): RoadClass = entries.firstOrNull { it.drawOrder == code } ?: TERTIARY
     }
 }
 
@@ -59,17 +61,22 @@ data class RoadBoundingBox(
     val west: Double,
     val north: Double,
     val east: Double,
-    val includeSecondary: Boolean
+    val includeSecondary: Boolean,
+    val includeTertiary: Boolean = false
 ) {
     val cacheKey: String
         get() = String.format(
             Locale.US,
-            "v1_%.2f_%.2f_%.2f_%.2f_%s",
+            "v2_%.2f_%.2f_%.2f_%.2f_%s",
             south,
             west,
             north,
             east,
-            if (includeSecondary) "sec" else "pri"
+            when {
+                includeTertiary -> "ter"
+                includeSecondary -> "sec"
+                else -> "pri"
+            }
         )
 }
 
@@ -91,7 +98,8 @@ object MajorRoadsRepository {
     private const val CACHE_DIR_NAME = "major_roads"
     private const val CACHE_TTL_MS = 14L * 24L * 60L * 60L * 1000L // 14 days
     private const val MAX_SPAN_DEG = 0.65
-    private const val SECONDARY_MAX_SPAN_DEG = 0.30
+    private const val SECONDARY_MAX_SPAN_DEG = 0.32
+    private const val TERTIARY_MAX_SPAN_DEG = 0.24
     private const val SIMPLIFY_EPSILON_DEG = 0.00010
     private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024 // 4 MB cap
 
@@ -143,14 +151,17 @@ object MajorRoadsRepository {
         val east = (ceil((midLng + halfLng) * 100.0) / 100.0).coerceIn(-180.0, 180.0)
 
         if (north <= south || east <= west) return null
-        val includeSecondary = max(north - south, east - west) <= SECONDARY_MAX_SPAN_DEG
+        val maxSpan = max(north - south, east - west)
+        val includeSecondary = maxSpan <= SECONDARY_MAX_SPAN_DEG
+        val includeTertiary = maxSpan <= TERTIARY_MAX_SPAN_DEG
 
         return RoadBoundingBox(
             south = south,
             west = west,
             north = north,
             east = east,
-            includeSecondary = includeSecondary
+            includeSecondary = includeSecondary,
+            includeTertiary = includeTertiary
         )
     }
 
@@ -211,10 +222,10 @@ object MajorRoadsRepository {
      * immediately cancelling slower mirrors to minimize first-load latency.
      */
     private suspend fun fetchFromOverpassParallel(bbox: RoadBoundingBox): List<MajorRoadSegment>? {
-        val highwayRegex = if (bbox.includeSecondary) {
-            "^(motorway|trunk|primary|secondary)$"
-        } else {
-            "^(motorway|trunk|primary)$"
+        val highwayRegex = when {
+            bbox.includeTertiary -> "^(motorway|trunk|primary|secondary|tertiary)$"
+            bbox.includeSecondary -> "^(motorway|trunk|primary|secondary)$"
+            else -> "^(motorway|trunk|primary)$"
         }
         val query = String.format(
             Locale.US,

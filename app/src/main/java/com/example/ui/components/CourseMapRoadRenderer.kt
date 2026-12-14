@@ -25,6 +25,7 @@ internal data class RoadMapPalette(
     val primaryCore: Color,
     val primaryCasing: Color,
     val secondaryStroke: Color,
+    val tertiaryStroke: Color,
     val shieldFill: Color,
     val shieldBorder: Color,
     val shieldText: Color,
@@ -76,6 +77,7 @@ internal data class PlacedRoadLabel(
 )
 
 internal data class PreparedRoadLayer(
+    val tertiaryPath: Path?,
     val secondaryPath: Path?,
     val primaryPath: Path?,
     val trunkPath: Path?,
@@ -111,10 +113,12 @@ internal fun prepareMajorRoadLayer(
     val minY = -margin
     val maxY = size.height + margin
 
+    val tertiaryPath = Path()
     val secondaryPath = Path()
     val primaryPath = Path()
     val trunkPath = Path()
     val motorwayPath = Path()
+    var hasTertiary = false
     var hasSecondary = false
     var hasPrimary = false
     var hasTrunk = false
@@ -151,6 +155,10 @@ internal fun prepareMajorRoadLayer(
         }
 
         val targetPath = when (segment.roadClass) {
+            RoadClass.TERTIARY -> {
+                hasTertiary = true
+                tertiaryPath
+            }
             RoadClass.SECONDARY -> {
                 hasSecondary = true
                 secondaryPath
@@ -186,6 +194,7 @@ internal fun prepareMajorRoadLayer(
             RoadClass.TRUNK -> 65f
             RoadClass.PRIMARY -> 80f
             RoadClass.SECONDARY -> if (zoom >= 1.45f) 95f else Float.POSITIVE_INFINITY
+            RoadClass.TERTIARY -> if (zoom >= 2.0f) 110f else Float.POSITIVE_INFINITY
         }
         if (totalLength >= minLengthForLabel) {
             val (labelText, isShield) = pickLabel(segment)
@@ -221,6 +230,7 @@ internal fun prepareMajorRoadLayer(
     )
 
     return PreparedRoadLayer(
+        tertiaryPath = if (hasTertiary) tertiaryPath else null,
         secondaryPath = if (hasSecondary) secondaryPath else null,
         primaryPath = if (hasPrimary) primaryPath else null,
         trunkPath = if (hasTrunk) trunkPath else null,
@@ -236,6 +246,14 @@ internal fun DrawScope.drawPreparedRoadLayer(
     paints: RoadLabelPaints
 ) {
     val widthScale = 1f + (zoom - 1f) * 0.35f
+
+    layer.tertiaryPath?.let { path ->
+        drawPath(
+            path = path,
+            color = palette.tertiaryStroke,
+            style = Stroke(width = 1.35f * widthScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
 
     layer.secondaryPath?.let { path ->
         drawPath(
@@ -306,7 +324,7 @@ private fun pickLabel(segment: MajorRoadSegment): Pair<String, Boolean> {
         RoadClass.MOTORWAY, RoadClass.TRUNK -> {
             if (shortRef.isNotEmpty()) shortRef to true else shortName to false
         }
-        RoadClass.PRIMARY, RoadClass.SECONDARY -> {
+        RoadClass.PRIMARY, RoadClass.SECONDARY, RoadClass.TERTIARY -> {
             if (shortName.isNotEmpty()) shortName to false else shortRef to true
         }
     }
