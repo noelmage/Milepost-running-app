@@ -33,6 +33,7 @@ import {
   MIN_PACE_SEC_PER_KM,
   computePaceFromStartAndFinish,
   estimateTransfer,
+  filterAndSnapCandidatesToRoute,
   optimizeSpots,
   projectedFinishClockTime,
 } from '../domain/paceEngine';
@@ -141,8 +142,11 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
     courseSource === 'GPX' && parsedRoute ? parsedRoute.totalDistanceKm : activePreset.totalDistanceKm;
   const activeRoutePoints =
     courseSource === 'GPX' && parsedRoute ? parsedRoute.routePoints : activePreset.routePoints;
-  const activeCandidates =
-    courseSource === 'GPX' && parsedRoute ? parsedRoute.candidateSpots : activePreset.candidateSpots;
+  const activeCandidates = useMemo(() => {
+    const raw =
+      courseSource === 'GPX' && parsedRoute ? parsedRoute.candidateSpots : activePreset.candidateSpots;
+    return filterAndSnapCandidatesToRoute(raw, activeRoutePoints);
+  }, [courseSource, parsedRoute, activePreset.candidateSpots, activeRoutePoints]);
 
   const waveStartEpochMillis = useMemo(
     () => buildWaveStartEpochMillis(raceDate, waveTime) ?? Date.now(),
@@ -191,8 +195,16 @@ export const CreatePlanScreen: React.FC<CreatePlanScreenProps> = ({
           trafficLevel,
           arrivalBufferMinutes,
           5,
+          activeRoutePoints,
         ),
-      [activeCandidates, effectivePaceSecPerKm, travelMode, trafficLevel, arrivalBufferMinutes],
+      [
+        activeCandidates,
+        effectivePaceSecPerKm,
+        travelMode,
+        trafficLevel,
+        arrivalBufferMinutes,
+        activeRoutePoints,
+      ],
     );
 
   const previewSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[] = useMemo(() => {

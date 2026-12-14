@@ -22,6 +22,7 @@ object ViewingSpotOptimizer {
 
     private const val EARTH_RADIUS_KM = 6371.0
     private const val URBAN_DETOUR_FACTOR = 1.28
+    const val MAX_GENERATED_SPOT_OFF_COURSE_METERS = 75.0
 
     fun haversineKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
         val dLat = Math.toRadians(lat2 - lat1)
@@ -62,9 +63,40 @@ object ViewingSpotOptimizer {
     }
 
     /**
+     * Filters out any candidate cheer spot further than [maxOffCourseMeters] from [routePoints]
+     * and snaps every surviving candidate's coordinates directly onto the course polyline
+     * (using a local ±3 km distance window first so looping courses never snap to the wrong lap).
+     */
+    fun filterAndSnapCandidatesToRoute(
+        candidates: List<CandidateSpot>,
+        routePoints: List<RoutePoint>,
+        maxOffCourseMeters: Double = MAX_GENERATED_SPOT_OFF_COURSE_METERS
+    ): List<CandidateSpot> {
+        if (routePoints.size < 2) return candidates
+        return candidates.mapNotNull { candidate ->
+            val window = routePoints.filter { kotlin.math.abs(it.km - candidate.distanceKm) <= 3.0 }
+            val snap = AddressImportEngine.snapPointToRoute(
+                lat = candidate.latitude,
+                lng = candidate.longitude,
+                routePoints = if (window.size >= 2) window else routePoints
+            )
+            if (snap.offCourseMeters > maxOffCourseMeters) {
+                null
+            } else {
+                candidate.copy(
+                    latitude = snap.snappedLat,
+                    longitude = snap.snappedLng
+                )
+            }
+        }
+    }
+
+    /**
      * Selects an optimal, time-feasible chain of viewing spots along the course given
      * runner pace, spectator travel mode, crowd congestion, and arrival buffer.
      * Uses dynamic programming over candidate spots ordered by course distance.
+     * When [routePoints] is provided, off-route candidates (>75 m from the polyline) are
+     * rejected and every generated pin is snapped directly onto the course route.
      */
     fun optimizeSpots(
         candidates: List<CandidateSpot>,
@@ -72,9 +104,18 @@ object ViewingSpotOptimizer {
         travelMode: TravelMode,
         trafficLevel: TrafficLevel,
         arrivalBufferMinutes: Int,
-        maxSpots: Int = 5
+        maxSpots: Int = 5,
+        routePoints: List<RoutePoint> = emptyList()
     ): List<ViewingSpot> {
-        val sorted = candidates.sortedBy { it.distanceKm }
+        val onRouteCandidates = if (routePoints.size >= 2) {
+            filterAndSnapCandidatesToRoute(candidates, routePoints).ifEmpty {
+                val totalKm = routePoints.last().km.coerceAtLeast(1.0)
+                SuggestedSpotRanker.generateRouteCandidates(routePoints, totalKm, useMiles = true)
+            }
+        } else {
+            candidates
+        }
+        val sorted = onRouteCandidates.sortedBy { it.distanceKm }
         if (sorted.isEmpty()) return emptyList()
         if (sorted.size == 1) {
             val c = sorted.first()
@@ -89,7 +130,8 @@ object ViewingSpotOptimizer {
                     transitTip = c.transitTip,
                     locked = false,
                     transitMinutes = 0,
-                    congestionMinutes = 0
+                    congestionMinutes = 0,
+                    address = c.address
                 )
             )
         }
@@ -174,7 +216,8 @@ object ViewingSpotOptimizer {
                 transitTip = candidate.transitTip,
                 locked = false,
                 transitMinutes = transfer?.baseTransitMinutes ?: 0,
-                congestionMinutes = transfer?.congestionDelayMinutes ?: 0
+                congestionMinutes = transfer?.congestionDelayMinutes ?: 0,
+                address = candidate.address
             )
         }
     }

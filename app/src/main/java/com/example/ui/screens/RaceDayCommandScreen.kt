@@ -1110,7 +1110,8 @@ private fun ItineraryPane(
                         latitude = item.spot.latitude,
                         longitude = item.spot.longitude,
                         label = item.spot.name,
-                        drivingMode = item.isParkingStop
+                        drivingMode = item.isParkingStop,
+                        address = bundle.plan.resolveSpotAddress(item.spot)
                     )
                 },
                 onCheckInHere = { onCheckInSpot(item.spot.id, item.spot.name, checkedInHere) },
@@ -1123,7 +1124,8 @@ private fun ItineraryPane(
                 schedulePosition = idx,
                 totalStopsCount = bundle.schedule.size,
                 onMoveUp = { onMoveSpot(item.spot.id, -1) },
-                onMoveDown = { onMoveSpot(item.spot.id, 1) }
+                onMoveDown = { onMoveSpot(item.spot.id, 1) },
+                displayAddress = bundle.plan.resolveSpotAddress(item.spot)
             )
         }
 
@@ -1490,7 +1492,8 @@ private fun FullMapTabPane(
                                     latitude = activeSpot.spot.latitude,
                                     longitude = activeSpot.spot.longitude,
                                     label = activeSpot.spot.name,
-                                    drivingMode = activeSpot.isParkingStop
+                                    drivingMode = activeSpot.isParkingStop,
+                                    address = bundle.plan.resolveSpotAddress(activeSpot.spot)
                                 )
                             },
                             shape = RoundedCornerShape(12.dp),

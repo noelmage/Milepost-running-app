@@ -40,23 +40,52 @@ import com.example.domain.FeasibilityRating
 import com.example.ui.theme.MilepostTextStyles
 
 object MapsNavigationHelper {
+    fun buildPrimaryUriString(
+        latitude: Double,
+        longitude: Double,
+        label: String,
+        drivingMode: Boolean = false,
+        address: String = ""
+    ): String {
+        val cleanAddress = address.trim().take(160)
+        if (cleanAddress.isNotEmpty()) {
+            val encodedAddress = Uri.encode(cleanAddress)
+            return if (drivingMode) {
+                "google.navigation:q=$encodedAddress&mode=d"
+            } else {
+                "geo:$latitude,$longitude?q=$encodedAddress"
+            }
+        }
+        val encodedLabel = Uri.encode(label.take(100))
+        return if (drivingMode) {
+            "google.navigation:q=$latitude,$longitude&mode=d"
+        } else {
+            "geo:$latitude,$longitude?q=$latitude,$longitude($encodedLabel)"
+        }
+    }
+
     fun openInMaps(
         context: Context,
         latitude: Double,
         longitude: Double,
         label: String,
-        drivingMode: Boolean = false
+        drivingMode: Boolean = false,
+        address: String = ""
     ) {
         if (!latitude.isFinite() || !longitude.isFinite() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) {
             Toast.makeText(context, "Invalid coordinates for this spot.", Toast.LENGTH_SHORT).show()
             return
         }
-        val encodedLabel = Uri.encode(label.take(100))
-        val primaryUri = if (drivingMode) {
-            Uri.parse("google.navigation:q=$latitude,$longitude&mode=d")
-        } else {
-            Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude($encodedLabel)")
-        }
+        val cleanAddress = address.trim().take(160)
+        val primaryUri = Uri.parse(
+            buildPrimaryUriString(
+                latitude = latitude,
+                longitude = longitude,
+                label = label,
+                drivingMode = drivingMode,
+                address = cleanAddress
+            )
+        )
         val intent = Intent(Intent.ACTION_VIEW, primaryUri).apply {
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -64,7 +93,8 @@ object MapsNavigationHelper {
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             val modeParam = if (drivingMode) "&travelmode=driving" else ""
-            val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$latitude,$longitude$modeParam")
+            val dest = if (cleanAddress.contains(",")) Uri.encode(cleanAddress) else "$latitude,$longitude"
+            val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$dest$modeParam")
             val fallback = Intent(Intent.ACTION_VIEW, webUri).apply {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

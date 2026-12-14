@@ -246,16 +246,16 @@ class AddressAndParkingTest {
             distFromPcm5Meters < 50.0
         )
 
-        // Real Huntsville coordinates for the 8 cheer/parking stops in order
+        // Confirmed Rocket City Marathon race-route corridors in order
         val stops = listOf(
-            Triple("508 Madison Street SE", 34.7271, -86.5838),
-            Triple("1413 McClung Ave SE", 34.7299, -86.5634),
-            Triple("2250 Oakwood Ave NE", 34.7484, -86.5507),
-            Triple("401 Pratt Ave NE", 34.7391, -86.5824),
-            Triple("3414 Governors Drive SW", 34.72115, -86.6134),
+            Triple("Start Line — Monroe St (VBC)", 34.7267, -86.5906),
+            Triple("1413 McClung Ave SE", 34.72986, -86.56344),
+            Triple("2250 Oakwood Ave NE", 34.7482, -86.5517),
+            Triple("401 Pratt Ave NE", 34.73907, -86.58042),
+            Triple("3414 Governors Drive SW", 34.7213, -86.6123),
             Triple("5000 Technology Drive NW", 34.7189, -86.6467), // off-course parking walk
-            Triple("2305 Jordan Lane SW", 34.7075, -86.6062),
-            Triple("682 St Clair Ave SW", 34.7222, -86.5896) // finish parking garage near St Clair
+            Triple("Bob Wallace Ave & Patton Rd", 34.7082, -86.6115),
+            Triple("682 St Clair Ave SW", 34.7221, -86.5895) // finish parking corridor
         )
 
         val snappedKms = mutableListOf<Double>()
@@ -374,5 +374,90 @@ class AddressAndParkingTest {
         val resyncedPt = ViewingSpotOptimizer.interpolatePointAtKm(resolvedPreset, 4.5)
         val fixedSpot1 = staleSpot1.copy(latitude = resyncedPt.lat, longitude = resyncedPt.lng)
         assertEquals(0, AddressImportEngine.countStalePins(listOf(fixedSpot1), resolvedPreset))
+    }
+
+    @Test
+    fun cheerPlanResolveSpotAddress_resolvesRocketCityStreetAddressesForDirections() {
+        val plan = CheerPlan(
+            id = "rcm-new",
+            raceName = "Rocket City Marathon",
+            courseSource = CourseSource.PRESET.name,
+            presetCourseId = "rocket_city",
+            totalDistanceKm = 42.195
+        )
+        // Even if Cloud Function strips address on initial preset spots, resolveSpotAddress finds Monroe St Start Line
+        val spot1NoAddr = ViewingSpot(
+            id = "s1",
+            name = "Start Line — Monroe St (VBC)",
+            distanceKm = 0.1,
+            latitude = 34.7267,
+            longitude = -86.5906,
+            address = ""
+        )
+        assertEquals("700 Monroe St SW, Huntsville, AL 35801", plan.resolveSpotAddress(spot1NoAddr))
+
+        // Partial user-entered street address gets the preset city appended
+        val partialAddrSpot = ViewingSpot(
+            id = "s2",
+            name = "2305 Jordan Lane SW",
+            distanceKm = 36.8,
+            latitude = 34.7134,
+            longitude = -86.6255,
+            address = "2305 Jordan Lane SW"
+        )
+        assertEquals("2305 Jordan Lane SW, Huntsville, AL", plan.resolveSpotAddress(partialAddrSpot))
+    }
+
+    @Test
+    fun optimizeSpots_neverGeneratesOffRoutePinsAndRejectsOffCourseCandidates() {
+        val rocket = PresetMarathonCourses.rocketCity
+        val offRouteCandidate = CandidateSpot(
+            name = "Off-Course Lot (508 Madison St SE)",
+            distanceKm = 1.3,
+            latitude = 34.72713,
+            longitude = -86.58384,
+            crowdNote = "Off route",
+            transitTip = "",
+            priorityScore = 9.9
+        )
+        val withOffRoute = listOf(offRouteCandidate) + rocket.candidateSpots
+        val generated = ViewingSpotOptimizer.optimizeSpots(
+            candidates = withOffRoute,
+            targetPaceSecPerKm = 310,
+            travelMode = TravelMode.WALK,
+            trafficLevel = TrafficLevel.MODERATE,
+            arrivalBufferMinutes = 15,
+            maxSpots = 5,
+            routePoints = rocket.routePoints
+        )
+        assertTrue(generated.isNotEmpty())
+        assertTrue(
+            "Off-route candidate must never be generated as a cheer pin",
+            generated.none { it.name.contains("508 Madison", ignoreCase = true) }
+        )
+        assertEquals("Start Line — Monroe St (VBC)", generated.first().name)
+
+        // Every single preset course across all travel modes must generate strictly on-route pins (< 1m)
+        for (course in PresetMarathonCourses.all) {
+            for (mode in TravelMode.entries) {
+                val spots = ViewingSpotOptimizer.optimizeSpots(
+                    candidates = course.candidateSpots,
+                    targetPaceSecPerKm = 310,
+                    travelMode = mode,
+                    trafficLevel = TrafficLevel.MODERATE,
+                    arrivalBufferMinutes = 15,
+                    maxSpots = 5,
+                    routePoints = course.routePoints
+                )
+                assertTrue("${course.id} should generate at least 2 spots for $mode", spots.size >= 2)
+                for (spot in spots) {
+                    val snap = AddressImportEngine.snapPointToRoute(spot.latitude, spot.longitude, course.routePoints)
+                    assertTrue(
+                        "${course.id} ($mode) spot '${spot.name}' was ${snap.offCourseMeters}m off-route",
+                        snap.offCourseMeters < 1.0
+                    )
+                }
+            }
+        }
     }
 }

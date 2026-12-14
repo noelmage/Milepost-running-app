@@ -83,6 +83,99 @@ export function estimateTransfer(
   };
 }
 
+export const MAX_GENERATED_SPOT_OFF_COURSE_METERS = 75;
+
+function projectOntoRouteSegments(
+  lat: number,
+  lng: number,
+  segments: RoutePoint[],
+): { lat: number; lng: number; offCourseMeters: number } {
+  let bestDistMeters = Number.POSITIVE_INFINITY;
+  let bestLat = segments[0].lat;
+  let bestLng = segments[0].lng;
+
+  for (let i = 0; i < segments.length - 1; i++) {
+    const p1 = segments[i];
+    const p2 = segments[i + 1];
+    const midLatRad = (((p1.lat + p2.lat) * 0.5) * Math.PI) / 180;
+    const cosLat = Math.max(0.01, Math.cos(midLatRad));
+
+    const ax = p1.lng * cosLat;
+    const ay = p1.lat;
+    const bx = p2.lng * cosLat;
+    const by = p2.lat;
+    const px = lng * cosLat;
+    const py = lat;
+
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq > 1e-12
+        ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq))
+        : 0;
+
+    const projLat = p1.lat + t * (p2.lat - p1.lat);
+    const projLng = p1.lng + t * (p2.lng - p1.lng);
+    const distMeters = haversineKm(lat, lng, projLat, projLng) * 1000;
+    if (distMeters < bestDistMeters) {
+      bestDistMeters = distMeters;
+      bestLat = projLat;
+      bestLng = projLng;
+    }
+  }
+  return { lat: bestLat, lng: bestLng, offCourseMeters: bestDistMeters };
+}
+
+export function filterAndSnapCandidatesToRoute(
+  candidates: CandidateSpot[],
+  routePoints: RoutePoint[],
+  maxOffCourseMeters = MAX_GENERATED_SPOT_OFF_COURSE_METERS,
+): CandidateSpot[] {
+  if (routePoints.length < 2) return candidates;
+  const result: CandidateSpot[] = [];
+  for (const candidate of candidates) {
+    const window = routePoints.filter((pt) => Math.abs(pt.km - candidate.distanceKm) <= 3.0);
+    const snap = projectOntoRouteSegments(
+      candidate.latitude,
+      candidate.longitude,
+      window.length >= 2 ? window : routePoints,
+    );
+    if (snap.offCourseMeters <= maxOffCourseMeters) {
+      result.push({
+        ...candidate,
+        latitude: snap.lat,
+        longitude: snap.lng,
+      });
+    }
+  }
+  return result;
+}
+
+function buildFallbackOnRouteCandidates(routePoints: RoutePoint[]): CandidateSpot[] {
+  if (routePoints.length < 2) return [];
+  const totalKm = Math.max(1, routePoints[routePoints.length - 1].km);
+  const count = Math.max(5, Math.min(10, Math.round(totalKm / 4)));
+  const fallback: CandidateSpot[] = [];
+  for (let i = 1; i <= count; i++) {
+    const isFinish = i === count;
+    const km = isFinish
+      ? Math.max(0.2, totalKm - 0.25)
+      : Math.max(0.5, Math.min(totalKm - 0.5, (totalKm * i) / (count + 0.35)));
+    const pt = interpolatePointAtKm(routePoints, km);
+    fallback.push({
+      name: isFinish ? 'Finish Approach' : `Course Mile ${(km / 1.60934).toFixed(1)}`,
+      distanceKm: km,
+      latitude: pt.lat,
+      longitude: pt.lng,
+      crowdNote: 'Course checkpoint directly on the marathon route.',
+      transitTip: 'Check nearest parking or transit stop before race morning.',
+      priorityScore: isFinish ? 1.35 : 1.05,
+    });
+  }
+  return fallback;
+}
+
 export function optimizeSpots(
   candidates: CandidateSpot[],
   targetPaceSecPerKm: number,
@@ -90,8 +183,16 @@ export function optimizeSpots(
   trafficLevel: TrafficLevel,
   arrivalBufferMinutes: number,
   maxSpots = 5,
+  routePoints: RoutePoint[] = [],
 ): Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[] {
-  const sorted = [...candidates].sort((a, b) => a.distanceKm - b.distanceKm);
+  const onRouteCandidates =
+    routePoints.length >= 2
+      ? (() => {
+          const filtered = filterAndSnapCandidatesToRoute(candidates, routePoints);
+          return filtered.length > 0 ? filtered : buildFallbackOnRouteCandidates(routePoints);
+        })()
+      : candidates;
+  const sorted = [...onRouteCandidates].sort((a, b) => a.distanceKm - b.distanceKm);
   if (sorted.length === 0) return [];
   if (sorted.length === 1) {
     const c = sorted[0];
@@ -108,7 +209,7 @@ export function optimizeSpots(
         transitMinutes: 0,
         congestionMinutes: 0,
         spotType: 'CHEER',
-        address: '',
+        address: c.address ?? '',
         breakCategory: null,
         plannedStayMinutes: 0,
         plannedStartEpochMillis: 0,
@@ -199,7 +300,7 @@ export function optimizeSpots(
       transitMinutes: transfer?.baseTransitMinutes ?? 0,
       congestionMinutes: transfer?.congestionDelayMinutes ?? 0,
       spotType: 'CHEER',
-      address: '',
+      address: candidate.address ?? '',
       breakCategory: null,
       plannedStayMinutes: 0,
       plannedStartEpochMillis: 0,

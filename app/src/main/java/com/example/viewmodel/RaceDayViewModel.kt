@@ -319,7 +319,8 @@ class RaceDayViewModel internal constructor(
                 travelMode = travelMode,
                 trafficLevel = trafficLevel,
                 arrivalBufferMinutes = arrivalBufferMinutes,
-                maxSpots = 5
+                maxSpots = 5,
+                routePoints = current.routePoints
             )
             val replaceRes = repository.replaceSpots(
                 planId = planId,
@@ -808,7 +809,8 @@ class RaceDayViewModel internal constructor(
                     locked = true,
                     transitMinutes = 0,
                     congestionMinutes = 0,
-                    spotType = SpotType.CHEER.name
+                    spotType = SpotType.CHEER.name,
+                    address = candidate.address
                 )
                 val res = repository.insertSpotAt(planId, newSpot, existingOrdered, targetIndex)
                 _snackbarMessage.value = res.fold(

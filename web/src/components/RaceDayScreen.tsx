@@ -79,7 +79,11 @@ import {
   mergeRaceSplits,
   optimizeSpots,
 } from '../domain/paceEngine';
-import { findPresetCourseById, resolvePlanRoutePoints } from '../domain/presetCourses';
+import {
+  findPresetCourseById,
+  resolvePlanRoutePoints,
+  resolveSpotNavigationAddress,
+} from '../domain/presetCourses';
 import { courseCandidatesForPlan, rankSuggestions } from '../domain/suggestedSpotRanker';
 import { MilepostRepository } from '../firebase/repository';
 import { AddStopModal, AddStopTab, EditBreakTimeModal } from './AddStopModal';
@@ -481,6 +485,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         args.trafficLevel,
         args.arrivalBufferMinutes,
         5,
+        routePoints,
       );
       // Preserve user-added parking pins and break stops while replacing cheer stops
       const cheerIdsToReplace = spots.filter((s) => isCheerStop(s)).map((s) => s.id);
@@ -1217,6 +1222,8 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                           item.spot.latitude,
                           item.spot.longitude,
                           item.spot.name,
+                          'transit',
+                          resolveSpotNavigationAddress(plan, item.spot),
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -1410,6 +1417,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                           item.spot.longitude,
                           item.spot.name,
                           'driving',
+                          resolveSpotNavigationAddress(plan, item.spot),
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -1475,8 +1483,10 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                         <h3 className="font-display text-base leading-snug font-bold text-[var(--foreground)]">
                           {item.spot.name}
                         </h3>
-                        {item.spot.address ? (
-                          <p className="mt-0.5 text-xs text-[var(--muted)]">{item.spot.address}</p>
+                        {resolveSpotNavigationAddress(plan, item.spot) ? (
+                          <p className="mt-0.5 text-xs text-[var(--muted)]">
+                            {resolveSpotNavigationAddress(plan, item.spot)}
+                          </p>
                         ) : null}
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted)]">
                           <span className="font-mono-num font-semibold text-[var(--foreground)]">
@@ -1669,6 +1679,8 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                         item.spot.latitude,
                         item.spot.longitude,
                         item.spot.name,
+                        'transit',
+                        resolveSpotNavigationAddress(plan, item.spot),
                       )}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -2113,6 +2125,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                       selectedSchedule.spot.longitude,
                       selectedSchedule.spot.name,
                       selectedSchedule.isParkingStop ? 'driving' : 'transit',
+                      resolveSpotNavigationAddress(plan, selectedSchedule.spot),
                     )}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -2217,7 +2230,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                 breakCategory: null,
                 plannedStayMinutes: 0,
                 plannedStartEpochMillis: 0,
-                address: '',
+                address: candidate.address ?? '',
               },
               orderedExistingSpots,
               targetIdx,

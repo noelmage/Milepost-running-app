@@ -77,15 +77,22 @@ export function buildMapsNavigationUrl(
   lng: number,
   spotName: string,
   mode: 'transit' | 'driving' | 'walking' = 'transit',
+  address?: string,
 ): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isApple = /iPhone|iPad|iPod|Macintosh/i.test(ua);
+  const cleanAddress = (address ?? '').trim();
+  const hasFullAddress = cleanAddress.includes(',');
   const encodedName = encodeURIComponent(spotName);
   if (isApple) {
     const dirflg = mode === 'driving' ? 'd' : mode === 'walking' ? 'w' : 'r';
+    if (hasFullAddress) {
+      return `https://maps.apple.com/?daddr=${encodeURIComponent(cleanAddress)}&ll=${lat},${lng}&dirflg=${dirflg}`;
+    }
     return `https://maps.apple.com/?daddr=${lat},${lng}&q=${encodedName}&dirflg=${dirflg}`;
   }
-  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=${mode}`;
+  const dest = hasFullAddress ? encodeURIComponent(cleanAddress) : `${lat},${lng}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=${mode}`;
 }
 
 export function buildShareableItineraryText(

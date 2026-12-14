@@ -95,7 +95,8 @@ fun ViewingSpotGuidebookCard(
     schedulePosition: Int = 0,
     totalStopsCount: Int = 1,
     onMoveUp: () -> Unit = {},
-    onMoveDown: () -> Unit = {}
+    onMoveDown: () -> Unit = {},
+    displayAddress: String = item.spot.address
 ) {
     if (item.isParkingStop) {
         ParkingStopGuidebookCard(
@@ -207,9 +208,10 @@ fun ViewingSpotGuidebookCard(
                         style = MilepostTextStyles.TelemetrySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (item.spot.address.isNotBlank() && !item.spot.address.equals(item.spot.name, ignoreCase = true)) {
+                    val shownAddress = displayAddress.trim().ifBlank { item.spot.address.trim() }
+                    if (shownAddress.isNotBlank() && !shownAddress.equals(item.spot.name, ignoreCase = true)) {
                         Text(
-                            text = item.spot.address,
+                            text = shownAddress,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

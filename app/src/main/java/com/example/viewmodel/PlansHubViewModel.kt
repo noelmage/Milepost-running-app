@@ -86,17 +86,20 @@ data class PlanBuilderState(
         }
 
     val activeCandidates: List<CandidateSpot>
-        get() = if (courseSource == CourseSource.GPX && parsedGpx != null) {
-            parsedGpx.candidateSpots.ifEmpty {
-                SuggestedSpotRanker.generateRouteCandidates(
-                    parsedGpx.routePoints,
-                    parsedGpx.totalDistanceKm,
-                    useMiles
-                )
+        get() {
+            val raw = if (courseSource == CourseSource.GPX && parsedGpx != null) {
+                parsedGpx.candidateSpots.ifEmpty {
+                    SuggestedSpotRanker.generateRouteCandidates(
+                        parsedGpx.routePoints,
+                        parsedGpx.totalDistanceKm,
+                        useMiles
+                    )
+                }
+            } else {
+                PresetMarathonCourses.findById(selectedPresetId)?.candidateSpots
+                    ?: PresetMarathonCourses.boston.candidateSpots
             }
-        } else {
-            PresetMarathonCourses.findById(selectedPresetId)?.candidateSpots
-                ?: PresetMarathonCourses.boston.candidateSpots
+            return ViewingSpotOptimizer.filterAndSnapCandidatesToRoute(raw, activeRoutePoints)
         }
 
     fun projectedFinishSeconds(): Int = (activeTotalDistanceKm * targetPaceSecPerKm).roundToInt()
@@ -527,7 +530,8 @@ class PlansHubViewModel(
                 travelMode = state.travelMode,
                 trafficLevel = state.trafficLevel,
                 arrivalBufferMinutes = state.arrivalBufferMinutes,
-                maxSpots = 5
+                maxSpots = 5,
+                routePoints = state.activeRoutePoints
             )
         } else {
             val sorted = state.previewSpots.sortedBy { it.distanceKm }

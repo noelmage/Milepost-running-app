@@ -167,6 +167,7 @@ export interface CandidateSpot {
   crowdNote: string;
   transitTip: string;
   priorityScore: number;
+  address?: string;
 }
 
 export interface PresetCourse {

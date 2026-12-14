@@ -1,4 +1,4 @@
-import { CandidateSpot, CheerPlan, PresetCourse, RoutePoint } from './models';
+import { CandidateSpot, CheerPlan, PresetCourse, RoutePoint, ViewingSpot } from './models';
 import { haversineKm } from './paceEngine';
 
 function buildRoute(coords: [number, number][], targetKm = 42.195): RoutePoint[] {
@@ -25,8 +25,9 @@ function spot(
   crowdNote: string,
   transitTip: string,
   priorityScore = 1.0,
+  address = '',
 ): CandidateSpot {
-  return { name, distanceKm, latitude, longitude, crowdNote, transitTip, priorityScore };
+  return { name, distanceKm, latitude, longitude, crowdNote, transitTip, priorityScore, address };
 }
 
 export const BOSTON_COURSE: PresetCourse = {
@@ -218,12 +219,12 @@ export const ROCKET_CITY_COURSE: PresetCourse = {
   routePoints: buildRoute([
     // Start: Monroe St SW outside Von Braun Center (0.0 mi)
     [34.7267, -86.5906],
-    // Downtown Courthouse Square & Madison St SE
+    // North on Monroe St SW -> Historic Courthouse Square -> Franklin St SE (Twickenham)
     [34.7290, -86.5915],
     [34.7306, -86.5861],
-    [34.7296, -86.5844],
-    [34.7271, -86.5838],
-    [34.7244, -86.5832],
+    [34.7303, -86.5851],
+    [34.7282, -86.5825],
+    [34.7248, -86.5818],
     // Historic Twickenham & Medical District southern loop
     [34.7252, -86.5785],
     [34.7205, -86.5780],
@@ -237,15 +238,15 @@ export const ROCKET_CITY_COURSE: PresetCourse = {
     [34.7272, -86.5742],
     // McClung Ave SE -> Blossomwood -> Maple Hill Cemetery -> Monte Sano foothills
     [34.7291, -86.5685],
-    [34.7299, -86.5634],
+    [34.72986, -86.56344],
     [34.7308, -86.5565],
     [34.7262, -86.5542],
     [34.7218, -86.5480],
-    [34.7268, -86.5418],
-    [34.7335, -86.5418],
+    [34.7268, -86.5408],
+    [34.7335, -86.5408],
     [34.7395, -86.5458],
     [34.7440, -86.5502],
-    [34.7484, -86.5507],
+    [34.7482, -86.5517],
     // Oakwood Ave NE -> Chapman / Gladstone / Five Points loops
     [34.7494, -86.5585],
     [34.7501, -86.5665],
@@ -257,7 +258,7 @@ export const ROCKET_CITY_COURSE: PresetCourse = {
     [34.7412, -86.5695],
     [34.7412, -86.5754],
     [34.7393, -86.5785],
-    [34.7391, -86.5824],
+    [34.73907, -86.58042],
     // Old Town -> Veterans Park -> Huntsville Depot -> Monroe & Holmes (Mile 14.1)
     [34.7386, -86.5842],
     [34.7362, -86.5808],
@@ -273,8 +274,8 @@ export const ROCKET_CITY_COURSE: PresetCourse = {
     [34.7302, -86.6022],
     [34.7246, -86.6020],
     [34.7224, -86.6068],
-    [34.72115, -86.6134],
-    // West along Governors Dr SW / Holmes Ave NW / UAH -> Technology Dr -> Space & Rocket Center
+    [34.7213, -86.6123],
+    // West along Governors Dr SW / Holmes Ave NW / UAH -> Space & Rocket Center
     [34.7213, -86.6205],
     [34.7226, -86.6285],
     [34.7258, -86.6368],
@@ -282,25 +283,25 @@ export const ROCKET_CITY_COURSE: PresetCourse = {
     [34.7226, -86.6442],
     [34.7186, -86.6430],
     [34.7142, -86.6495],
-    [34.7114, -86.6540],
-    [34.7088, -86.6584],
-    [34.7052, -86.6542],
-    [34.7034, -86.6482],
+    [34.7114, -86.6516],
+    [34.7088, -86.6602],
+    [34.7044, -86.6558],
+    [34.7026, -86.6484],
     // Huntsville Botanical Garden loop
-    [34.7052, -86.6430],
-    [34.7098, -86.6392],
-    [34.7102, -86.6316],
-    [34.7054, -86.6316],
-    [34.7042, -86.6380],
-    [34.7088, -86.6275],
-    // Bob Wallace Ave SW -> Patton Rd -> Jordan Ln SW -> Triana -> Lowe Mill -> St Clair -> Finish
+    [34.7052, -86.6425],
+    [34.7094, -86.6388],
+    [34.7075, -86.6341],
+    [34.7038, -86.6306],
+    [34.7042, -86.6360],
+    [34.7088, -86.6295],
+    // Bob Wallace Ave SW -> Patton Rd -> Triana Blvd -> Lowe Mill -> Big Spring -> Finish
     [34.7095, -86.6180],
     [34.7082, -86.6115],
-    [34.7075, -86.6062],
+    [34.7088, -86.6052],
     [34.7116, -86.6012],
-    [34.7157, -86.5971],
+    [34.7151, -86.5970],
     [34.7198, -86.5934],
-    [34.7222, -86.5896],
+    [34.7221, -86.5895],
     [34.7266, -86.5886],
     [34.7294, -86.5882],
     [34.7294, -86.5905],
@@ -308,19 +309,19 @@ export const ROCKET_CITY_COURSE: PresetCourse = {
     [34.7262, -86.5912],
   ]),
   candidateSpots: [
-    spot('Downtown Courthouse & Madison St', 1.3, 34.7271, -86.5838, 'Historic brick square and Madison St — great morning coffee shops and easy walk from VBC.', '3-minute walk east from Von Braun Center parking decks.', 1.15),
-    spot('McClung Ave & Blossomwood', 7.7, 34.7299, -86.5634, 'Tree-lined historic district with relaxed neighborhood curb viewing.', 'Easy neighborhood side-street parking east of California St.', 1.15),
-    spot('Oakwood Ave & Oak Park', 13.1, 34.7484, -86.5507, 'Quiet scenic foothill stretch by Oak Park — far less crowded with open curb space.', 'Park along Oak Park side streets off Oakwood Ave NE.', 1.1),
-    spot('Five Points & Pratt Ave', 19.9, 34.7391, -86.5824, 'Lively Five Points stretch heading west toward Old Town and the Huntsville Depot.', 'Easy access from I-565 Exit 19C / Meridian St.', 1.15),
-    spot('Monroe St & Holmes Ave (Mile 14.1)', 22.7, 34.73328, -86.59032, 'Prime downtown transition right as runners turn west onto Holmes Ave toward Campus 805.', 'Park once at VBC / Clinton Ave Garage for start, Mile 14 & finish.', 1.45),
-    spot('Campus 805 & Stovehouse', 25.8, 34.72115, -86.6134, 'Lively patio district on Governors Dr SW with great coffee, food, and parking.', 'Drive west on Governors Dr or park in Stovehouse lot.', 1.35),
-    spot('Holmes Ave & UAH', 28.5, 34.7258, -86.6368, 'Spacious university stretch before the rocket center — easy parking off Sparkman.', 'Park in campus peripheral lots along Holmes Ave or Technology Dr.', 1.1),
-    spot('U.S. Space & Rocket Center', 31.4, 34.7114, -86.6540, 'Signature Saturn V rocket backdrop — unbeatable race-day photo spot!', 'Access via I-565 Exit 15 (Sparkman / Space & Rocket Center parking).', 1.45),
-    spot('Huntsville Botanical Garden', 34.1, 34.7098, -86.6392, 'Crucial Mile 21 boost through the rolling garden hills when runners dig deep.', '5-min drive east from Space & Rocket Center off Bob Wallace Ave.', 1.35),
-    spot('Bob Wallace & Jordan Ln', 38.5, 34.7075, -86.6062, 'Open commercial corridor with easy parking lots for a quick late-race cheer.', 'Park near Jordan Ln SW & Bob Wallace Ave lots.', 1.2),
-    spot('Lowe Mill / Triana Blvd', 39.7, 34.7157, -86.5971, 'Artsy neighborhood Mile 24.7 boost just 5 minutes from the finish.', 'Park in Lowe Mill lot on Seminole Dr.', 1.2),
-    spot('Big Spring Park', 41.7, 34.7294, -86.5882, 'Scenic final half-mile around the lagoon before heading inside the arena.', 'Walk north from VBC South Hall or St Clair Ave parking.', 1.35),
-    spot('VBC South Hall Indoor Finish', 42.1, 34.7262, -86.5912, 'Warm indoor finish hall with jumbotrons, announcers, and electric crowd energy!', 'Enter Von Braun Center South Hall spectator entrance off Monroe St.', 1.4),
+    spot('Start Line — Monroe St (VBC)', 0.1, 34.7267, -86.5906, 'Official start line on Monroe St outside Von Braun Center between Clinton & Williams.', 'Park once at VBC parking decks for start, Mile 14 & indoor finish.', 1.2, '700 Monroe St SW, Huntsville, AL 35801'),
+    spot('McClung Ave SE (1413 McClung)', 7.7, 34.72986, -86.56344, 'Tree-lined historic district by Cornerstone with relaxed neighborhood curb viewing.', 'Easy neighborhood side-street parking east of California St.', 1.15, '1413 McClung Ave SE, Huntsville, AL 35801'),
+    spot('Oakwood Ave & Oak Park', 13.1, 34.7482, -86.5517, 'Quiet scenic foothill stretch by Oak Park — far less crowded with open curb space.', 'Park along Oak Park side streets off Oakwood Ave NE.', 1.1, '2250 Oakwood Ave NE, Huntsville, AL 35801'),
+    spot('Five Points & Pratt Ave', 19.9, 34.73907, -86.58042, 'Lively Five Points stretch heading west toward Old Town and the Huntsville Depot.', 'Easy access from I-565 Exit 19C / Meridian St.', 1.15, '401 Pratt Ave NE, Huntsville, AL 35801'),
+    spot('Monroe St & Holmes Ave (Mile 14.1)', 22.7, 34.73328, -86.59032, 'Prime downtown transition right as runners turn west onto Holmes Ave toward Campus 805.', 'Park once at VBC / Clinton Ave Garage for start, Mile 14 & finish.', 1.45, 'Monroe St NW & Holmes Ave NW, Huntsville, AL 35801'),
+    spot('Stovehouse / Governors Dr', 25.8, 34.7213, -86.6123, 'Lively patio district on Governors Dr SW with great coffee, food, and parking.', 'Drive west on Governors Dr or park in Stovehouse lot.', 1.35, '3414 Governors Dr SW, Huntsville, AL 35805'),
+    spot('Holmes Ave & UAH', 28.5, 34.7258, -86.6368, 'Spacious university stretch before the rocket center — easy parking off Sparkman.', 'Park in campus peripheral lots along Holmes Ave or Technology Dr.', 1.1, 'Holmes Ave NW & Sparkman Dr NW, Huntsville, AL 35805'),
+    spot('U.S. Space & Rocket Center', 31.4, 34.7114, -86.6516, 'Signature Saturn V rocket backdrop — unbeatable race-day photo spot!', 'Access via I-565 Exit 15 (Sparkman / Space & Rocket Center parking).', 1.45, '1 Tranquility Base, Huntsville, AL 35805'),
+    spot('Huntsville Botanical Garden', 34.1, 34.7075, -86.6341, 'Crucial Mile 21 boost through the rolling garden hills when runners dig deep.', '5-min drive east from Space & Rocket Center off Bob Wallace Ave.', 1.35, '4747 Bob Wallace Ave SW, Huntsville, AL 35805'),
+    spot('Bob Wallace Ave & Patton Rd', 37.8, 34.7082, -86.6115, 'Wide late-race corridor along Bob Wallace Ave SW heading east toward Triana Blvd.', 'Easy parking along Bob Wallace Ave SW / Patton Rd lots.', 1.2, 'Bob Wallace Ave SW & Patton Rd SW, Huntsville, AL 35805'),
+    spot('Lowe Mill / Seminole Dr', 39.7, 34.7151, -86.5970, 'Artsy neighborhood Mile 24.7 boost just 5 minutes from the finish.', 'Park in Lowe Mill lot on Seminole Dr.', 1.2, '2211 Seminole Dr SW, Huntsville, AL 35805'),
+    spot('Big Spring Park', 41.7, 34.7294, -86.5882, 'Scenic final half-mile around the lagoon before heading inside the arena.', 'Walk north from VBC South Hall or St Clair Ave parking.', 1.35, '200 Church St SW, Huntsville, AL 35801'),
+    spot('VBC South Hall Indoor Finish', 42.1, 34.7262, -86.5912, 'Warm indoor finish hall with jumbotrons, announcers, and electric crowd energy!', 'Enter Von Braun Center South Hall spectator entrance off Monroe St.', 1.4, '700 Monroe St SW, Huntsville, AL 35801'),
   ],
 };
 
@@ -346,4 +347,33 @@ export function resolvePlanRoutePoints(plan: CheerPlan): RoutePoint[] {
   }
   if (plan.routePoints.length >= 2) return plan.routePoints;
   return findPresetCourseById(plan.presetCourseId)?.routePoints ?? PRESET_COURSES[0].routePoints;
+}
+
+export function resolveSpotNavigationAddress(plan: CheerPlan, spot: ViewingSpot): string {
+  const preset = plan.presetCourseId ? findPresetCourseById(plan.presetCourseId) : null;
+  const explicit = (spot.address ?? '').trim();
+  if (explicit.length > 0) {
+    if (!explicit.includes(',') && preset?.city) {
+      return `${explicit}, ${preset.city}`;
+    }
+    return explicit;
+  }
+  if (!preset) return '';
+  const trimmedName = spot.name.trim().toLowerCase();
+  const byName = preset.candidateSpots.find(
+    (c) => (c.address ?? '').trim().length > 0 && c.name.trim().toLowerCase() === trimmedName,
+  );
+  if (byName?.address) return byName.address;
+
+  let bestAddr = '';
+  let bestDistKm = Infinity;
+  for (const c of preset.candidateSpots) {
+    if (!(c.address ?? '').trim()) continue;
+    const d = haversineKm(c.latitude, c.longitude, spot.latitude, spot.longitude);
+    if (d < bestDistKm) {
+      bestDistKm = d;
+      bestAddr = c.address!.trim();
+    }
+  }
+  return bestDistKm < 0.15 ? bestAddr : '';
 }

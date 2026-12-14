@@ -2,8 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { extractRequestedHouseNumber, stripUsDirectionalSuffix } from '../data/addressGeocoder';
 import { computeCourseBounds, countStalePins, parseAddressList, snapPointToRoute } from './addressImport';
 import { CheerPlan, RoutePoint, ViewingSpot } from './models';
-import { computeSchedule, computeTelemetry, haversineKm, interpolatePointAtKm } from './paceEngine';
-import { ROCKET_CITY_COURSE, resolvePlanRoutePoints } from './presetCourses';
+import {
+  computeSchedule,
+  computeTelemetry,
+  haversineKm,
+  interpolatePointAtKm,
+  optimizeSpots,
+} from './paceEngine';
+import {
+  PRESET_COURSES,
+  ROCKET_CITY_COURSE,
+  resolvePlanRoutePoints,
+  resolveSpotNavigationAddress,
+} from './presetCourses';
+import { buildMapsNavigationUrl } from './formatters';
 
 const sampleRoute: RoutePoint[] = [
   { lat: 34.725, lng: -86.586, km: 0 },
@@ -267,14 +279,14 @@ Stops in order:
     expect(distFromPcm5Meters).toBeLessThan(50);
 
     const stops: [string, number, number][] = [
-      ['508 Madison Street SE', 34.7271, -86.5838],
-      ['1413 McClung Ave SE', 34.7299, -86.5634],
-      ['2250 Oakwood Ave NE', 34.7484, -86.5507],
-      ['401 Pratt Ave NE', 34.7391, -86.5824],
-      ['3414 Governors Drive SW', 34.72115, -86.6134],
+      ['Start Line — Monroe St (VBC)', 34.7267, -86.5906],
+      ['1413 McClung Ave SE', 34.72986, -86.56344],
+      ['2250 Oakwood Ave NE', 34.7482, -86.5517],
+      ['401 Pratt Ave NE', 34.73907, -86.58042],
+      ['3414 Governors Drive SW', 34.7213, -86.6123],
       ['5000 Technology Drive NW', 34.7189, -86.6467],
-      ['2305 Jordan Lane SW', 34.7075, -86.6062],
-      ['682 St Clair Ave SW', 34.7222, -86.5896],
+      ['Bob Wallace Ave & Patton Rd', 34.7082, -86.6115],
+      ['682 St Clair Ave SW', 34.7221, -86.5895],
     ];
 
     const snappedKms: number[] = [];
@@ -370,5 +382,111 @@ Stops in order:
     const resyncedPt = interpolatePointAtKm(resolvedPreset, 4.5);
     const fixedSpot1: ViewingSpot = { ...staleSpot1, latitude: resyncedPt.lat, longitude: resyncedPt.lng };
     expect(countStalePins([fixedSpot1], resolvedPreset)).toBe(0);
+  });
+
+  it('resolves Rocket City street addresses and routes Maps directions by address instead of raw Plus Codes', () => {
+    const plan: CheerPlan = {
+      id: 'rcm-new',
+      ownerId: 'u1',
+      memberUids: ['u1'],
+      shareCode: 'RCM999',
+      raceName: 'Rocket City Marathon',
+      courseSource: 'PRESET',
+      presetCourseId: 'rocket_city',
+      totalDistanceKm: 42.195,
+      runnerName: 'Alex',
+      runnerBib: '',
+      waveStartEpochMillis: 1_700_000_000_000,
+      startTimeSetBySplit: false,
+      targetPaceSecPerKm: 300,
+      travelMode: 'TRANSIT_WALK',
+      trafficLevel: 'MODERATE',
+      arrivalBufferMinutes: 10,
+      useMiles: true,
+      raceStatus: 'PLANNED',
+      routePoints: [],
+      createdAtMillis: 0,
+      updatedAtMillis: 0,
+    };
+    const spot1: ViewingSpot = {
+      id: 's1',
+      orderIndex: 0,
+      name: 'Start Line — Monroe St (VBC)',
+      distanceKm: 0.1,
+      latitude: 34.7267,
+      longitude: -86.5906,
+      crowdNote: '',
+      transitTip: '',
+      locked: false,
+      transitMinutes: 0,
+      congestionMinutes: 0,
+      spotType: 'CHEER',
+      address: '',
+      breakCategory: null,
+      plannedStayMinutes: 0,
+      plannedStartEpochMillis: 0,
+      createdAtMillis: 0,
+      updatedAtMillis: 0,
+    };
+
+    const resolvedAddress = resolveSpotNavigationAddress(plan, spot1);
+    expect(resolvedAddress).toBe('700 Monroe St SW, Huntsville, AL 35801');
+
+    const url = buildMapsNavigationUrl(
+      spot1.latitude,
+      spot1.longitude,
+      spot1.name,
+      'transit',
+      resolvedAddress,
+    );
+    expect(url).toContain(encodeURIComponent('700 Monroe St SW, Huntsville, AL 35801'));
+    expect(url).not.toContain('34.7267,-86.5906');
+
+    // Stops without a street address fall back to exact coordinates
+    const coordOnlyUrl = buildMapsNavigationUrl(34.73, -86.59, 'Mile 10', 'transit', '');
+    expect(coordOnlyUrl).toContain('34.73,-86.59');
+  });
+
+  it('never generates off-route cheer pins across all preset courses and rejects off-course candidates', () => {
+    const offRoute = {
+      name: 'Off-Course Lot (508 Madison St SE)',
+      distanceKm: 1.3,
+      latitude: 34.72713,
+      longitude: -86.58384,
+      crowdNote: 'Off route',
+      transitTip: '',
+      priorityScore: 9.9,
+    };
+    const generated = optimizeSpots(
+      [offRoute, ...ROCKET_CITY_COURSE.candidateSpots],
+      310,
+      'WALK',
+      'MODERATE',
+      15,
+      5,
+      ROCKET_CITY_COURSE.routePoints,
+    );
+    expect(generated.length).toBeGreaterThanOrEqual(2);
+    expect(generated.some((s) => s.name.includes('508 Madison'))).toBe(false);
+    expect(generated[0].name).toBe('Start Line — Monroe St (VBC)');
+
+    for (const course of PRESET_COURSES) {
+      for (const mode of ['WALK', 'TRANSIT_WALK', 'BIKE_WALK'] as const) {
+        const spots = optimizeSpots(
+          course.candidateSpots,
+          310,
+          mode,
+          'MODERATE',
+          15,
+          5,
+          course.routePoints,
+        );
+        expect(spots.length).toBeGreaterThanOrEqual(2);
+        for (const spot of spots) {
+          const snap = snapPointToRoute(spot.latitude, spot.longitude, course.routePoints);
+          expect(snap.offCourseMeters).toBeLessThan(1.0);
+        }
+      }
+    }
   });
 });

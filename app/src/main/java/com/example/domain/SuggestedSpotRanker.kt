@@ -17,7 +17,13 @@ object SuggestedSpotRanker {
         useMiles: Boolean
     ): List<CandidateSpot> {
         val preset = PresetMarathonCourses.findById(presetCourseId)
-        if (preset != null) return preset.candidateSpots
+        if (preset != null) {
+            val onRoute = ViewingSpotOptimizer.filterAndSnapCandidatesToRoute(
+                preset.candidateSpots,
+                routePoints
+            )
+            if (onRoute.isNotEmpty()) return onRoute
+        }
         return generateRouteCandidates(routePoints, totalDistanceKm, useMiles)
     }
 

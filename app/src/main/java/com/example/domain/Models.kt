@@ -148,7 +148,8 @@ data class CandidateSpot(
     val longitude: Double,
     val crowdNote: String,
     val transitTip: String,
-    val priorityScore: Double = 1.0
+    val priorityScore: Double = 1.0,
+    val address: String = ""
 )
 
 data class PresetCourse(
@@ -201,6 +202,40 @@ data class CheerPlan(
         if (fromDoc.size >= 2) return fromDoc
         return PresetMarathonCourses.findById(presetCourseId)?.routePoints
             ?: PresetMarathonCourses.all.first().routePoints
+    }
+
+    fun resolveSpotAddress(spot: ViewingSpot): String {
+        val preset = presetCourseId.takeIf { it.isNotBlank() }?.let { PresetMarathonCourses.findById(it) }
+        val explicit = spot.address.trim()
+        if (explicit.isNotEmpty()) {
+            if (!explicit.contains(",") && preset != null && preset.city.isNotBlank()) {
+                return "$explicit, ${preset.city}"
+            }
+            return explicit
+        }
+        if (preset == null) return ""
+        val trimmedName = spot.name.trim()
+        val byName = preset.candidateSpots.firstOrNull { candidate ->
+            candidate.address.isNotBlank() && candidate.name.equals(trimmedName, ignoreCase = true)
+        }
+        if (byName != null) return byName.address
+        val byProximity = preset.candidateSpots
+            .filter { it.address.isNotBlank() }
+            .minByOrNull { candidate ->
+                ViewingSpotOptimizer.haversineKm(
+                    candidate.latitude, candidate.longitude,
+                    spot.latitude, spot.longitude
+                )
+            }
+        if (byProximity != null &&
+            ViewingSpotOptimizer.haversineKm(
+                byProximity.latitude, byProximity.longitude,
+                spot.latitude, spot.longitude
+            ) < 0.15
+        ) {
+            return byProximity.address
+        }
+        return ""
     }
 }
 

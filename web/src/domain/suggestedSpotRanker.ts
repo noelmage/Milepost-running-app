@@ -11,7 +11,11 @@ import {
   isCheerStop,
 } from './models';
 import { formatDistance } from './formatters';
-import { estimateTransfer, interpolatePointAtKm } from './paceEngine';
+import {
+  estimateTransfer,
+  filterAndSnapCandidatesToRoute,
+  interpolatePointAtKm,
+} from './paceEngine';
 import { findPresetCourseById } from './presetCourses';
 
 function clamp(v: number, min: number, max: number): number {
@@ -25,7 +29,10 @@ export function courseCandidatesForPlan(
   useMiles: boolean,
 ): CandidateSpot[] {
   const preset = findPresetCourseById(presetCourseId);
-  if (preset) return preset.candidateSpots;
+  if (preset) {
+    const onRoute = filterAndSnapCandidatesToRoute(preset.candidateSpots, routePoints);
+    if (onRoute.length > 0) return onRoute;
+  }
   return generateRouteCandidates(routePoints, totalDistanceKm, useMiles);
 }
 
