@@ -308,6 +308,37 @@ export function optimizeSpots(
   });
 }
 
+export function mergeOptimizedCheerStops<T extends Pick<ViewingSpot, 'distanceKm'>>(
+  current: readonly ViewingSpot[],
+  optimized: readonly T[],
+): Array<ViewingSpot | T> {
+  const retainedBefore: ViewingSpot[][] = Array.from(
+    { length: optimized.length + 1 },
+    () => [],
+  );
+  let nextIndex = optimized.length;
+  // Keep parking pins and breaks with the replacement closest to their next cheer stop.
+  for (let i = current.length - 1; i >= 0; i--) {
+    const spot = current[i];
+    if (!isCheerStop(spot)) {
+      retainedBefore[nextIndex].push(spot);
+      continue;
+    }
+    let closestDistance = Infinity;
+    for (const [index, replacement] of optimized.entries()) {
+      const distance = Math.abs(replacement.distanceKm - spot.distanceKm);
+      if (distance < closestDistance) {
+        nextIndex = index;
+        closestDistance = distance;
+      }
+    }
+  }
+  return [
+    ...optimized.flatMap((spot, index) => [...retainedBefore[index].reverse(), spot]),
+    ...retainedBefore[optimized.length].reverse(),
+  ];
+}
+
 export function interpolatePointAtKm(routePoints: RoutePoint[], targetKm: number): RoutePoint {
   if (routePoints.length === 0) return { lat: 0, lng: 0, km: 0 };
   if (targetKm <= routePoints[0].km) return routePoints[0];

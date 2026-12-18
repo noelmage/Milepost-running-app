@@ -3,7 +3,7 @@ import { parseOverpassNearbyJson } from '../data/nearbyBreakPlaces';
 import { buildShareableItineraryText } from './formatters';
 import { resolveBreakLocationInput } from './locationResolver';
 import { CheerPlan, CrewMember, ViewingSpot, isSpotUncovered } from './models';
-import { computeSchedule, computeTelemetry } from './paceEngine';
+import { computeSchedule, computeTelemetry, mergeOptimizedCheerStops } from './paceEngine';
 import { BOSTON_COURSE } from './presetCourses';
 import { rankSuggestions } from './suggestedSpotRanker';
 
@@ -54,6 +54,20 @@ function makeSpot(partial: Partial<ViewingSpot> & Pick<ViewingSpot, 'id' | 'name
 }
 
 describe('Web v15.0 Itinerary Features', () => {
+  it('keeps late parking and break stops before the cheer stop that replaces their next stop', () => {
+    const spot = (name: string, distanceKm: number, spotType: ViewingSpot['spotType'] = 'CHEER') =>
+      makeSpot({ id: name, name, distanceKm, spotType, latitude: 42.3, longitude: -71.3 });
+    const parking = spot('Parking', 29, 'PARKING');
+    const rest = spot('Break', 25, 'BREAK');
+    const trailing = spot('Post-race break', 42, 'BREAK');
+    const current = [spot('Old early stop', 10), rest, parking, spot('Old late stop', 30), trailing];
+    const replacement = [spot('New early stop', 11), spot('New late stop', 31)];
+
+    expect(mergeOptimizedCheerStops(current, replacement)).toEqual([
+      replacement[0], rest, parking, replacement[1], trailing,
+    ]);
+  });
+
   it('recalculates personal transfers when skipping a cheer spot and computes crew coverage', () => {
     const plan = samplePlan();
     const spots: ViewingSpot[] = [

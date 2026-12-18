@@ -5,6 +5,7 @@ import {
   QuerySnapshot,
   Timestamp,
   Unsubscribe,
+  WriteBatch,
   arrayRemove,
   collection,
   deleteDoc,
@@ -27,6 +28,7 @@ import {
   CheerPlan,
   CrewMember,
   CrewStatus,
+  MAX_ITINERARY_STOPS,
   RaceStatus,
   RoutePoint,
   SplitCheckIn,
@@ -164,6 +166,14 @@ function mapCrewMember(id: string, data: DocumentData): CrewMember {
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
+
+type SpotLocationUpdate = {
+  spotId: string;
+  latitude: number;
+  longitude: number;
+  distanceKm: number;
+  address: string;
+};
 
 function spotCreatePayload(
   spot: Omit<ViewingSpot, 'id' | 'orderIndex' | 'createdAtMillis' | 'updatedAtMillis'>,
@@ -464,6 +474,7 @@ export class MilepostRepository {
     planId: string;
     routePoints: RoutePoint[];
     totalDistanceKm: number;
+    spotUpdates: SpotLocationUpdate[];
   }): Promise<void> {
     this.requireUser();
     if (args.routePoints.length < 2) {
@@ -475,50 +486,38 @@ export class MilepostRepository {
       km: Number(pt.km.toFixed(3)),
     }));
     const safeKm = clamp(Number(args.totalDistanceKm.toFixed(2)), 0.5, 99.5);
-    await updateDoc(doc(this.db, 'cheerPlans', args.planId), {
+    const batch = writeBatch(this.db);
+    batch.update(doc(this.db, 'cheerPlans', args.planId), {
       courseSource: 'GPX',
       presetCourseId: '',
       totalDistanceKm: safeKm,
       routePoints: trimmedPoints,
       updatedAt: serverTimestamp(),
     });
-  }
-
-  async replaceSpots(
-    planId: string,
-    existingSpotIds: string[],
-    newSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[],
-  ): Promise<void> {
-    this.requireUser();
-    const batch = writeBatch(this.db);
-    for (const oldId of existingSpotIds) {
-      if (oldId.trim()) {
-        batch.delete(doc(this.db, 'cheerPlans', planId, 'spots', oldId));
-      }
-    }
-    newSpots.slice(0, 25).forEach((spot, idx) => {
-      const ref = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
-      batch.set(ref, spotCreatePayload(spot, idx));
-    });
+    this.addSpotLocationUpdates(batch, args.planId, args.spotUpdates);
     await batch.commit();
   }
 
-  async addSpotsBatch(
+  async saveItineraryStops(
     planId: string,
-    newSpots: Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'>[],
-    replaceSpotIds: string[] = [],
+    orderedSpots: Array<Omit<ViewingSpot, 'id' | 'createdAtMillis' | 'updatedAtMillis'> & { id?: string }>,
+    replaceSpotIds: string[],
   ): Promise<void> {
     this.requireUser();
-    if (newSpots.length === 0) return;
+    if (orderedSpots.length > MAX_ITINERARY_STOPS) {
+      throw new Error(`An itinerary can contain up to ${MAX_ITINERARY_STOPS} stops.`);
+    }
+    const spots = collection(this.db, 'cheerPlans', planId, 'spots');
     const batch = writeBatch(this.db);
     for (const oldId of replaceSpotIds) {
-      if (oldId.trim()) {
-        batch.delete(doc(this.db, 'cheerPlans', planId, 'spots', oldId));
-      }
+      batch.delete(doc(spots, oldId));
     }
-    newSpots.slice(0, 25).forEach((spot, idx) => {
-      const ref = doc(collection(this.db, 'cheerPlans', planId, 'spots'));
-      batch.set(ref, spotCreatePayload(spot, spot.orderIndex ?? idx));
+    orderedSpots.forEach((spot, index) => {
+      if (!spot.id) {
+        batch.set(doc(spots), spotCreatePayload(spot, index));
+      } else if (spot.orderIndex !== index) {
+        batch.update(doc(spots, spot.id), { orderIndex: index, updatedAt: serverTimestamp() });
+      }
     });
     await batch.commit();
   }
@@ -584,30 +583,27 @@ export class MilepostRepository {
     }
   }
 
-  async updateSpotLocationsBatch(
-    planId: string,
-    updates: Array<{
-      spotId: string;
-      latitude: number;
-      longitude: number;
-      distanceKm: number;
-      address: string;
-    }>,
-  ): Promise<void> {
+  async updateSpotLocationsBatch(planId: string, updates: SpotLocationUpdate[]): Promise<void> {
     this.requireUser();
-    const valid = updates.filter((u) => u.spotId.trim().length > 0).slice(0, 50);
-    if (valid.length === 0) return;
     const batch = writeBatch(this.db);
-    valid.forEach((u) => {
-      batch.update(doc(this.db, 'cheerPlans', planId, 'spots', u.spotId), {
-        latitude: clamp(u.latitude, -90, 90),
-        longitude: clamp(u.longitude, -180, 180),
-        distanceKm: clamp(u.distanceKm, 0, 100),
-        address: u.address.trim().slice(0, 160),
+    this.addSpotLocationUpdates(batch, planId, updates);
+    await batch.commit();
+  }
+
+  private addSpotLocationUpdates(
+    batch: WriteBatch,
+    planId: string,
+    updates: SpotLocationUpdate[],
+  ): void {
+    for (const update of updates) {
+      batch.update(doc(this.db, 'cheerPlans', planId, 'spots', update.spotId), {
+        latitude: clamp(update.latitude, -90, 90),
+        longitude: clamp(update.longitude, -180, 180),
+        distanceKm: clamp(update.distanceKm, 0, 100),
+        address: update.address.trim().slice(0, 160),
         updatedAt: serverTimestamp(),
       });
-    });
-    await batch.commit();
+    }
   }
 
   async addBreakStop(args: {

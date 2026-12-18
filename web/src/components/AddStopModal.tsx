@@ -526,6 +526,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
           <BulkAddressImportTabContent
             plan={plan}
             routePoints={routePoints}
+            existingStopCount={schedule.length}
             existingNonBreakCount={schedule.filter((s) => !s.isBreakStop).length}
             onCancel={onClose}
             onImportStops={async (items, replaceExisting) => {

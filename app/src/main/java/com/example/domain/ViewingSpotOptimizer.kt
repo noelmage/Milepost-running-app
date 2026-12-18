@@ -24,6 +24,31 @@ object ViewingSpotOptimizer {
     private const val URBAN_DETOUR_FACTOR = 1.28
     const val MAX_GENERATED_SPOT_OFF_COURSE_METERS = 75.0
 
+    fun mergeOptimizedCheerStops(
+        current: List<ViewingSpot>,
+        optimized: List<ViewingSpot>
+    ): List<ViewingSpot> {
+        val retainedBefore = List(optimized.size + 1) { mutableListOf<ViewingSpot>() }
+        var nextIndex = optimized.size
+        // Keep parking pins and breaks with the replacement closest to their next cheer stop.
+        for (spot in current.asReversed()) {
+            if (spot.isCheerStop()) {
+                nextIndex = optimized.indices.minByOrNull { index ->
+                    kotlin.math.abs(optimized[index].distanceKm - spot.distanceKm)
+                } ?: optimized.size
+            } else {
+                retainedBefore[nextIndex].add(spot)
+            }
+        }
+        return buildList {
+            optimized.forEachIndexed { index, spot ->
+                addAll(retainedBefore[index].asReversed())
+                add(spot)
+            }
+            addAll(retainedBefore.last().asReversed())
+        }
+    }
+
     fun haversineKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
         val dLat = Math.toRadians(lat2 - lat1)
         val dLng = Math.toRadians(lng2 - lng1)

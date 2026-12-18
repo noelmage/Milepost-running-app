@@ -76,6 +76,7 @@ import {
   computeSchedule,
   computeTelemetry,
   interpolatePointAtKm,
+  mergeOptimizedCheerStops,
   mergeRaceSplits,
   optimizeSpots,
 } from '../domain/paceEngine';
@@ -487,9 +488,13 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         5,
         routePoints,
       );
-      // Preserve user-added parking pins and break stops while replacing cheer stops
-      const cheerIdsToReplace = spots.filter((s) => isCheerStop(s)).map((s) => s.id);
-      await repo.replaceSpots(plan.id, cheerIdsToReplace, optimized);
+      if (optimized.length === 0) {
+        showToast('Transit & crowd settings updated. No new cheer stations were found.');
+        return;
+      }
+      const cheerIdsToReplace = spots.filter(isCheerStop).map((spot) => spot.id);
+      const itinerary = mergeOptimizedCheerStops(orderedExistingSpots, optimized);
+      await repo.saveItineraryStops(plan.id, itinerary, cheerIdsToReplace);
       showToast('Cheer stations re-optimized (parking & break stops preserved)!');
     } else {
       showToast('Transit & crowd settings updated.');
@@ -2312,12 +2317,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
               ? orderedExistingSpots.filter((s) => s.spotType === 'BREAK')
               : orderedExistingSpots;
 
-            if (existingKept.length > 0) {
-              await repo.reorderSpots(plan.id, existingKept);
-            }
-
-            const baseOrder = existingKept.length;
-            const builtSpots = ready.map((item, idx) => {
+            const builtSpots = ready.map((item) => {
               const rawKm = Math.min(maxKm, Math.max(0.05, item.snappedDistanceKm ?? 0.5));
               const offMeters = item.offCourseMeters ?? 0;
               const offTip =
@@ -2332,7 +2332,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                     : 'Tap Directions for live routing.';
 
               return {
-                orderIndex: Math.min(50, baseOrder + idx),
+                orderIndex: 0,
                 name: (item.name.trim() || item.queryAddress).slice(0, 80),
                 distanceKm: rawKm,
                 latitude: item.latitude as number,
@@ -2354,7 +2354,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
               ? spots.filter((s) => s.spotType !== 'BREAK').map((s) => s.id)
               : [];
 
-            await repo.addSpotsBatch(plan.id, builtSpots, replaceIds);
+            await repo.saveItineraryStops(plan.id, [...existingKept, ...builtSpots], replaceIds);
             const pCount = builtSpots.filter((s) => s.spotType === 'PARKING').length;
             const cCount = builtSpots.length - pCount;
             showToast(
@@ -2424,11 +2424,6 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           onReplaceCourseRoute={
             isOrganizer && plan.raceStatus !== 'FINISHED'
               ? async (parsed) => {
-                  await repo.updatePlanCourseRoute({
-                    planId: plan.id,
-                    routePoints: parsed.routePoints,
-                    totalDistanceKm: parsed.totalDistanceKm,
-                  });
                   const newRoute = parsed.routePoints;
                   const maxKm = Math.max(1, parsed.totalDistanceKm);
                   const addressRegex = /^\d+[a-zA-Z]?\s+/;
@@ -2469,9 +2464,12 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                       });
                     }
                   }
-                  if (updates.length > 0) {
-                    await repo.updateSpotLocationsBatch(plan.id, updates);
-                  }
+                  await repo.updatePlanCourseRoute({
+                    planId: plan.id,
+                    routePoints: newRoute,
+                    totalDistanceKm: parsed.totalDistanceKm,
+                    spotUpdates: updates,
+                  });
                   showToast(
                     updates.length > 0
                       ? `Loaded official route (${newRoute.length} pts) and re-synced ${updates.length} stop pin${updates.length === 1 ? '' : 's'}!`

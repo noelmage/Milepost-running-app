@@ -25,6 +25,7 @@ import {
   CheerPlan,
   ComputedSpotSchedule,
   KM_PER_MILE,
+  MAX_ITINERARY_STOPS,
   RoutePoint,
   SpotType,
 } from '../domain/models';
@@ -521,6 +522,7 @@ export const PinOrAddressTabContent: React.FC<PinOrAddressTabProps> = ({
 interface BulkImportTabProps {
   plan: CheerPlan;
   routePoints: RoutePoint[];
+  existingStopCount: number;
   existingNonBreakCount: number;
   onCancel: () => void;
   onImportStops: (items: BulkAddressPreviewItem[], replaceExisting: boolean) => Promise<void>;
@@ -529,6 +531,7 @@ interface BulkImportTabProps {
 export const BulkAddressImportTabContent: React.FC<BulkImportTabProps> = ({
   plan,
   routePoints,
+  existingStopCount,
   existingNonBreakCount,
   onCancel,
   onImportStops,
@@ -656,8 +659,12 @@ export const BulkAddressImportTabContent: React.FC<BulkImportTabProps> = ({
   const cheerCount = selectedReady.filter((i) => i.spotType === 'CHEER').length;
   const parkingCount = selectedReady.filter((i) => i.spotType === 'PARKING').length;
 
+  const keptCount = replaceExisting ? existingStopCount - existingNonBreakCount : existingStopCount;
+  const availableSlots = Math.max(0, MAX_ITINERARY_STOPS - keptCount);
+  const exceedsCapacity = selectedReady.length > availableSlots;
+
   const handleConfirmImport = async () => {
-    if (selectedReady.length === 0) return;
+    if (selectedReady.length === 0 || exceedsCapacity) return;
     setBusy(true);
     setError(null);
     try {
@@ -930,6 +937,12 @@ export const BulkAddressImportTabContent: React.FC<BulkImportTabProps> = ({
             </p>
           ) : null}
 
+          {exceedsCapacity ? (
+            <p role="alert" className="text-xs text-[var(--destructive)]">
+              This plan has room for {availableSlots} more stops. Reduce your selection to import.
+            </p>
+          ) : null}
+
           <div className="flex gap-2.5 pt-1">
             <button
               type="button"
@@ -940,7 +953,7 @@ export const BulkAddressImportTabContent: React.FC<BulkImportTabProps> = ({
             </button>
             <button
               type="button"
-              disabled={busy || isLocating || selectedReady.length === 0}
+              disabled={busy || isLocating || selectedReady.length === 0 || exceedsCapacity}
               onClick={() => void handleConfirmImport()}
               className="min-h-[46px] flex-1 rounded-2xl bg-[var(--primary)] px-4 text-sm font-semibold text-white hover:bg-[var(--primary-dark)] disabled:opacity-50"
             >

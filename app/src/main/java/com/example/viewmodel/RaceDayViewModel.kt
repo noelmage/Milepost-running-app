@@ -322,10 +322,16 @@ class RaceDayViewModel internal constructor(
                 maxSpots = 5,
                 routePoints = current.routePoints
             )
-            val replaceRes = repository.replaceSpots(
+            if (optimized.isEmpty()) {
+                _isBusy.value = false
+                _snackbarMessage.value = "Transit and crowd settings updated. No new cheer stations were found."
+                return@launch
+            }
+            val existingSpots = current.schedule.map { it.spot }
+            val replaceRes = repository.saveItineraryStops(
                 planId = planId,
-                existingSpotIds = current.schedule.filter { it.spot.isCheerStop() }.map { it.spot.id },
-                newSpots = optimized
+                orderedSpots = ViewingSpotOptimizer.mergeOptimizedCheerStops(existingSpots, optimized),
+                replaceSpotIds = existingSpots.filter { it.isCheerStop() }.map { it.id }
             )
             _isBusy.value = false
             replaceRes.fold(
@@ -630,17 +636,6 @@ class RaceDayViewModel internal constructor(
         _isBusy.value = true
         viewModelScope.launch {
             try {
-                val routeRes = repository.updatePlanCourseRoute(
-                    planId = planId,
-                    routePoints = parsedCourse.routePoints,
-                    totalDistanceKm = parsedCourse.totalDistanceKm
-                )
-                if (routeRes.isFailure) {
-                    _snackbarMessage.value = routeRes.exceptionOrNull()?.message
-                        ?: "Could not save imported course route."
-                    return@launch
-                }
-
                 val newRoute = parsedCourse.routePoints
                 val maxKm = parsedCourse.totalDistanceKm.coerceAtLeast(1.0)
                 val addressRegex = Regex("^\\d+[a-zA-Z]?\\s+")
@@ -685,8 +680,16 @@ class RaceDayViewModel internal constructor(
                     }
                 }
 
-                if (updates.isNotEmpty()) {
-                    repository.updateSpotLocationsBatch(planId, updates)
+                val routeRes = repository.updatePlanCourseRoute(
+                    planId = planId,
+                    routePoints = newRoute,
+                    totalDistanceKm = parsedCourse.totalDistanceKm,
+                    spotUpdates = updates
+                )
+                if (routeRes.isFailure) {
+                    _snackbarMessage.value = routeRes.exceptionOrNull()?.message
+                        ?: "Could not save the imported route and its stop pins."
+                    return@launch
                 }
 
                 _snackbarMessage.value = if (updates.isNotEmpty()) {
@@ -718,8 +721,7 @@ class RaceDayViewModel internal constructor(
         } else {
             current.schedule.map { it.spot }
         }
-        val baseOrder = existingKept.size
-        val builtSpots = ready.mapIndexed { idx, item ->
+        val builtSpots = ready.map { item ->
             val rawKm = (item.snappedDistanceKm ?: 0.5).coerceIn(0.05, maxKm)
             val offMeters = item.offCourseMeters ?: 0.0
             val offRouteTip = if (offMeters >= 120.0) {
@@ -735,7 +737,6 @@ class RaceDayViewModel internal constructor(
                 "Tap Maps for live directions."
             }
             ViewingSpot(
-                orderIndex = (baseOrder + idx).coerceIn(0, 50),
                 name = item.name.trim().take(80).ifBlank { item.queryAddress.take(80) },
                 distanceKm = rawKm,
                 latitude = (item.latitude ?: 0.0).coerceIn(-90.0, 90.0),
@@ -759,12 +760,9 @@ class RaceDayViewModel internal constructor(
         _isBusy.value = true
         viewModelScope.launch {
             try {
-                if (existingKept.isNotEmpty()) {
-                    repository.reorderSpots(planId, existingKept)
-                }
-                val res = repository.addSpotsBatch(
+                val res = repository.saveItineraryStops(
                     planId = planId,
-                    newSpots = builtSpots,
+                    orderedSpots = existingKept + builtSpots,
                     replaceSpotIds = replaceIds
                 )
                 val cheerAdded = builtSpots.count { it.isCheerStop() }

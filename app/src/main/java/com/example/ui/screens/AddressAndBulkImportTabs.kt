@@ -69,6 +69,7 @@ import com.example.data.GeocodedAddressMatch
 import com.example.domain.AddressImportEngine
 import com.example.domain.CheerPlan
 import com.example.domain.ComputedSpotSchedule
+import com.example.domain.MAX_ITINERARY_STOPS
 import com.example.domain.RaceFormatters
 import com.example.domain.RoutePoint
 import com.example.domain.SpotType
@@ -583,6 +584,7 @@ fun AddPinOrAddressTabContent(
 fun BulkAddressImportTabContent(
     plan: CheerPlan,
     routePoints: List<RoutePoint>,
+    existingStopCount: Int,
     existingNonBreakCount: Int,
     onImportStops: (items: List<BulkAddressPreviewItem>, replaceExisting: Boolean) -> Unit
 ) {
@@ -851,9 +853,20 @@ fun BulkAddressImportTabContent(
                 }
             }
 
+            val keptCount = if (replaceExisting) existingStopCount - existingNonBreakCount else existingStopCount
+            val availableSlots = (MAX_ITINERARY_STOPS - keptCount).coerceAtLeast(0)
+            val exceedsCapacity = selectedReadyCount > availableSlots
+            if (exceedsCapacity) {
+                Text(
+                    text = "This plan has room for $availableSlots more stops. Reduce your selection to import.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
             Button(
                 onClick = { onImportStops(previewItems, replaceExisting) },
-                enabled = selectedReadyCount > 0 && !isLocating,
+                enabled = selectedReadyCount > 0 && !isLocating && !exceedsCapacity,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()

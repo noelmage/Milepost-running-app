@@ -656,6 +656,7 @@ fun AddStopHubSheet(
                         BulkAddressImportTabContent(
                             plan = plan,
                             routePoints = routePoints,
+                            existingStopCount = schedule.size,
                             existingNonBreakCount = schedule.count { !it.isBreakStop },
                             onImportStops = onImportBulkStops
                         )

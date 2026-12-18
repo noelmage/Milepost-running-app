@@ -204,6 +204,8 @@ export interface CheerPlan {
   updatedAtMillis: number;
 }
 
+export const MAX_ITINERARY_STOPS = 51;
+
 export interface ViewingSpot {
   id: string;
   orderIndex: number;

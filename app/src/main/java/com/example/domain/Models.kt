@@ -239,6 +239,8 @@ data class CheerPlan(
     }
 }
 
+const val MAX_ITINERARY_STOPS = 51
+
 @Keep
 @IgnoreExtraProperties
 data class ViewingSpot(

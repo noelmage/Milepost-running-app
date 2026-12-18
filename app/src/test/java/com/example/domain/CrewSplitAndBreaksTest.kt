@@ -28,6 +28,23 @@ class CrewSplitAndBreaksTest {
     )
 
     @Test
+    fun lateParkingAndBreakStayWithTheirReplacementCheerStop() {
+        fun spot(name: String, km: Double, type: SpotType = SpotType.CHEER) =
+            ViewingSpot(id = name, name = name, distanceKm = km, spotType = type.name)
+
+        val parking = spot("Parking", 29.0, SpotType.PARKING)
+        val rest = spot("Break", 25.0, SpotType.BREAK)
+        val trailing = spot("Post-race break", 42.0, SpotType.BREAK)
+        val current = listOf(spot("Old early stop", 10.0), rest, parking, spot("Old late stop", 30.0), trailing)
+        val replacement = listOf(spot("New early stop", 11.0), spot("New late stop", 31.0))
+
+        assertEquals(
+            listOf(replacement[0], rest, parking, replacement[1], trailing),
+            ViewingSpotOptimizer.mergeOptimizedCheerStops(current, replacement)
+        )
+    }
+
+    @Test
     fun skippingSpotChainsPreviousAttendedSpotAndComputesCrewCoverage() {
         val plan = samplePlan()
         val spot1 = ViewingSpot(

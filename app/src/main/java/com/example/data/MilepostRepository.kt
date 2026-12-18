@@ -8,6 +8,7 @@ import com.example.domain.CourseSource
 import com.example.domain.CrewMember
 import com.example.domain.CrewRole
 import com.example.domain.CrewStatus
+import com.example.domain.MAX_ITINERARY_STOPS
 import com.example.domain.RaceStatus
 import com.example.domain.RoutePoint
 import com.example.domain.SplitCheckIn
@@ -22,6 +23,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
@@ -323,14 +325,18 @@ class MilepostRepository(
     suspend fun updatePlanCourseRoute(
         planId: String,
         routePoints: List<RoutePoint>,
-        totalDistanceKm: Double
+        totalDistanceKm: Double,
+        spotUpdates: List<SpotLocationUpdate>
     ): Result<Unit> {
         return try {
             requireUserId()
             require(routePoints.size >= 2) { "Imported route must contain at least 2 points." }
             val trimmedPoints = routePoints.take(280).map { it.toFirestoreMap() }
             val safeKm = totalDistanceKm.coerceIn(0.5, 99.5)
-            db.collection("cheerPlans").document(planId).update(
+            val planRef = db.collection("cheerPlans").document(planId)
+            val batch = db.batch()
+            batch.update(
+                planRef,
                 mapOf(
                     "courseSource" to CourseSource.GPX.name,
                     "presetCourseId" to "",
@@ -338,7 +344,9 @@ class MilepostRepository(
                     "routePoints" to trimmedPoints,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            addSpotLocationUpdates(batch, planId, spotUpdates)
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -348,52 +356,31 @@ class MilepostRepository(
         }
     }
 
-    suspend fun replaceSpots(
+    suspend fun saveItineraryStops(
         planId: String,
-        existingSpotIds: List<String>,
-        newSpots: List<ViewingSpot>
+        orderedSpots: List<ViewingSpot>,
+        replaceSpotIds: List<String>
     ): Result<Unit> {
         return try {
             requireUserId()
-            val planRef = db.collection("cheerPlans").document(planId)
-            val batch = db.batch()
-            existingSpotIds.filter { it.isNotBlank() }.forEach { oldId ->
-                batch.delete(planRef.collection("spots").document(oldId))
+            require(orderedSpots.size <= MAX_ITINERARY_STOPS) {
+                "An itinerary can contain up to $MAX_ITINERARY_STOPS stops."
             }
-            newSpots.take(25).forEachIndexed { idx, spot ->
-                val newRef = planRef.collection("spots").document()
-                batch.set(newRef, spotToCreateMap(spot.copy(orderIndex = idx)))
+            val spots = db.collection("cheerPlans").document(planId).collection("spots")
+            val batch = db.batch()
+            replaceSpotIds.forEach { batch.delete(spots.document(it)) }
+            orderedSpots.forEachIndexed { index, spot ->
+                if (spot.id.isBlank()) {
+                    batch.set(spots.document(), spotToCreateMap(spot.copy(orderIndex = index)))
+                } else if (spot.orderIndex != index) {
+                    batch.update(
+                        spots.document(spot.id),
+                        mapOf("orderIndex" to index, "updatedAt" to FieldValue.serverTimestamp())
+                    )
+                }
             }
             batch.commit().await()
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, FirestoreArea.SPOTS)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun addSpotsBatch(
-        planId: String,
-        newSpots: List<ViewingSpot>,
-        replaceSpotIds: List<String> = emptyList()
-    ): Result<Int> {
-        return try {
-            requireUserId()
-            val bounded = newSpots.take(25)
-            require(bounded.isNotEmpty()) { "Select at least one stop to import." }
-            val planRef = db.collection("cheerPlans").document(planId)
-            val batch = db.batch()
-            replaceSpotIds.filter { it.isNotBlank() }.forEach { oldId ->
-                batch.delete(planRef.collection("spots").document(oldId))
-            }
-            bounded.forEachIndexed { idx, spot ->
-                val newRef = planRef.collection("spots").document()
-                batch.set(newRef, spotToCreateMap(spot.copy(orderIndex = spot.orderIndex.coerceIn(0, 50).takeIf { it > 0 } ?: idx)))
-            }
-            batch.commit().await()
-            Result.success(bounded.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -571,22 +558,8 @@ class MilepostRepository(
     ): Result<Unit> {
         return try {
             requireUserId()
-            val valid = updates.filter { it.spotId.isNotBlank() }.take(50)
-            if (valid.isEmpty()) return Result.success(Unit)
-            val spotsCol = db.collection("cheerPlans").document(planId).collection("spots")
             val batch = db.batch()
-            valid.forEach { u ->
-                batch.update(
-                    spotsCol.document(u.spotId),
-                    mapOf(
-                        "latitude" to u.latitude.coerceIn(-90.0, 90.0),
-                        "longitude" to u.longitude.coerceIn(-180.0, 180.0),
-                        "distanceKm" to u.distanceKm.coerceIn(0.0, 100.0),
-                        "address" to u.address.trim().take(160),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
+            addSpotLocationUpdates(batch, planId, updates)
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -594,6 +567,22 @@ class MilepostRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, FirestoreArea.SPOTS)
             Result.failure(e)
+        }
+    }
+
+    private fun addSpotLocationUpdates(batch: WriteBatch, planId: String, updates: List<SpotLocationUpdate>) {
+        val spots = db.collection("cheerPlans").document(planId).collection("spots")
+        for (update in updates) {
+            batch.update(
+                spots.document(update.spotId),
+                mapOf(
+                    "latitude" to update.latitude.coerceIn(-90.0, 90.0),
+                    "longitude" to update.longitude.coerceIn(-180.0, 180.0),
+                    "distanceKm" to update.distanceKm.coerceIn(0.0, 100.0),
+                    "address" to update.address.trim().take(160),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
         }
     }
 
