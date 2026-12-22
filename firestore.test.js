@@ -4,6 +4,7 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 let testEnv;
@@ -235,6 +236,61 @@ test("Finished plans block edits until explicitly reopened to LIVE by a member",
   await assertSucceeds(plan.collection("spots").doc("spot_1").set(validSpotPayload()));
   await assertSucceeds(plan.update({ raceStatus: "FINISHED", updatedAt: now }));
   await assertSucceeds(plan.update({ raceStatus: "LIVE", updatedAt: now }));
+});
+
+test("A deleted pin leaves the old route and surviving pin intact when course replacement fails", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const plan = aliceDb.doc("cheerPlans/plan_route");
+  const survivingPin = plan.collection("spots").doc("surviving_pin");
+  const deletedPin = plan.collection("spots").doc("deleted_pin");
+  const server = { source: "server" };
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await adminDb.doc(plan.path).set(validPlanPayload(ALICE_UID, "BOS42A", {
+      memberUids: [ALICE_UID, BOB_UID],
+      courseSource: "GPX",
+      presetCourseId: "",
+      routePoints: [{ lat: 42.23, lng: -71.52, km: 0 }, { lat: 42.35, lng: -71.08, km: 42.195 }],
+    }));
+    await adminDb.doc(survivingPin.path).set(validSpotPayload());
+    await adminDb.doc(deletedPin.path).set(validSpotPayload({ orderIndex: 1, distanceKm: 25 }));
+  });
+
+  const oldPlan = (await plan.get(server)).data();
+  const oldPin = (await survivingPin.get(server)).data();
+  await assertSucceeds(bobDb.doc(deletedPin.path).delete());
+
+  const updatedAt = new Date();
+  const routeUpdate = {
+    courseSource: "GPX",
+    presetCourseId: "",
+    totalDistanceKm: 41.4,
+    routePoints: [{ lat: 42.24, lng: -71.51, km: 0 }, { lat: 42.36, lng: -71.07, km: 41.4 }],
+    updatedAt,
+  };
+  const pinUpdate = { latitude: 42.3, longitude: -71.31, distanceKm: 20.4, address: "", updatedAt };
+
+  const staleBatch = aliceDb.batch();
+  staleBatch.update(plan, routeUpdate);
+  staleBatch.update(survivingPin, pinUpdate);
+  staleBatch.update(deletedPin, { ...pinUpdate, distanceKm: 25.4 });
+  await assertFails(staleBatch.commit());
+
+  assert.deepEqual((await plan.get(server)).data(), oldPlan);
+  assert.deepEqual((await survivingPin.get(server)).data(), oldPin);
+  assert.equal((await deletedPin.get(server)).exists, false);
+
+  const retryBatch = aliceDb.batch();
+  retryBatch.update(plan, routeUpdate);
+  retryBatch.update(survivingPin, pinUpdate);
+  await assertSucceeds(retryBatch.commit());
+
+  const savedPlan = (await plan.get(server)).data();
+  assert.deepEqual(savedPlan.routePoints, routeUpdate.routePoints);
+  assert.equal(savedPlan.totalDistanceKm, routeUpdate.totalDistanceKm);
+  assert.equal((await survivingPin.get(server)).data().distanceKm, pinUpdate.distanceKm);
 });
 
 test("A split-started race preserves its start time in client updates", async () => {
