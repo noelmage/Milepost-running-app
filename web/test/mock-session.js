@@ -35,6 +35,9 @@ export class MilepostRepository {
     return noop;
   }
   async syncSplit(split) {
+    // A stale navigator.onLine value must never acknowledge an offline write.
+    const response = await fetch('/test-splits', { method: 'POST' });
+    if (!response.ok) throw new Error('Split unavailable');
     window.sent.push(split.id);
     this.echo([{ ...split, createdAtMillis: Date.now(), verifiedAuthorName: 'Morgan', recordedByUid: member.id }]);
     return {};

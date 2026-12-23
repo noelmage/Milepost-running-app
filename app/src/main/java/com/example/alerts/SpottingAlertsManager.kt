@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.example.MainActivity
 import com.example.R
 import com.example.domain.CheerPlan
@@ -55,7 +56,7 @@ object SpottingAlertsManager {
 
     fun setEnabledForPlan(context: Context, planId: String, enabled: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("$KEY_ENABLED_PREFIX$planId", enabled).apply()
+        prefs.edit { putBoolean("$KEY_ENABLED_PREFIX$planId", enabled) }
     }
 
     fun ensureNotificationChannel(context: Context) {
@@ -94,7 +95,7 @@ object SpottingAlertsManager {
                 pi.cancel()
             }
         }
-        prefs.edit().remove("$KEY_IDS_PREFIX$planId").apply()
+        prefs.edit { remove("$KEY_IDS_PREFIX$planId") }
     }
 
     fun syncAlertsForPlan(
@@ -197,7 +198,7 @@ object SpottingAlertsManager {
         }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putStringSet("$KEY_IDS_PREFIX${plan.id}", scheduledCodes).apply()
+        prefs.edit { putStringSet("$KEY_IDS_PREFIX${plan.id}", scheduledCodes) }
 
         return AlertsSyncSummary(
             enabled = true,
@@ -237,10 +238,13 @@ object SpottingAlertsManager {
             .setContentIntent(pi)
             .build()
 
-        return runCatching {
+        return try {
             NotificationManagerCompat.from(context).notify(9991, notification)
             true
-        }.getOrDefault(false)
+        } catch (_: SecurityException) {
+            // Permission can be revoked between the initial check and posting.
+            false
+        }
     }
 
     private fun scheduleAlarm(

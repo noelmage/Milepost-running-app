@@ -126,6 +126,10 @@ try {
 async function verifyOfflineStartup(dist, signedIn = false) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (signedIn && url === '/test-splits' && req.method === 'POST') {
+      res.writeHead(204);
+      return res.end();
+    }
     if (url === '/__/firebase/init.json') {
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ projectId: 'def-con-34-badge-ops', apiKey: 'demo-only', appId: 'demo' }));
@@ -193,8 +197,11 @@ async function verifyOfflineStartup(dist, signedIn = false) {
 async function checkReconnect(app, url) {
   const session = await app.context().newCDPSession(app);
   await session.send('Network.enable');
-  await session.send('Network.emulateNetworkConditions', {
-    offline: false, latency: 75, downloadThroughput: 500000, uploadThroughput: 125000,
+  // Throttle requests without overriding navigator.onLine for the offline test.
+  await session.send('Network.emulateNetworkConditionsByRule', {
+    matchedNetworkConditions: [{
+      urlPattern: '', latency: 75, downloadThroughput: 500000, uploadThroughput: 125000,
+    }],
   });
   await app.setViewportSize({ width: 390, height: 844 });
   await app.goto(url);
@@ -208,10 +215,29 @@ async function checkReconnect(app, url) {
   const log = app.getByRole('button', { name: 'Log Split', exact: true }).first();
   await log.waitFor();
   console.log('First plan open under 75 ms latency and 4 Mbps, milliseconds', Math.round(performance.now() - start));
-  await session.detach();
+  await session.send('Network.emulateNetworkConditionsByRule', { matchedNetworkConditions: [] });
+  // After a service-worker navigation Chromium can report an online navigator
+  // while requests are still disconnected. Apply the device state to each document.
+  const setDeviceOffline = offline => session.send('Network.overrideNetworkState', {
+    offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  });
+  async function reloadOffline() {
+    const response = await app.reload();
+    assert(response.fromServiceWorker());
+    await setDeviceOffline(true);
+    assert.equal(await app.evaluate(() => navigator.onLine), false);
+    assert.equal(await app.evaluate(async () => {
+      try {
+        await fetch('/__/firebase/init.json', { cache: 'no-store' });
+        return true;
+      } catch {
+        return false;
+      }
+    }), false, 'Hosting should be unreachable while offline');
+  }
   await app.waitForFunction(() => !!navigator.serviceWorker.controller);
   await app.context().setOffline(true);
-  await app.reload();
+  await reloadOffline();
   await plan.click();
   await log.waitFor();
   await app.evaluate(() => {
@@ -226,16 +252,20 @@ async function checkReconnect(app, url) {
   await app.getByText('Save Split').click();
   await app.getByText(/Device storage unavailable/).waitFor();
   assert.equal(await app.getByText(/saved on this device/i).count(), 0);
+  assert.deepEqual(await app.evaluate(() => window.sent), []);
   await app.evaluate(() => window.recover());
   await app.getByText('Retry storage').click();
   await app.getByText(/1 split saved on this device/).waitFor();
   const id = await app.evaluate(() => JSON.parse(localStorage.milepost_pending_splits_v1)[0].id);
-  await app.reload();
+  await reloadOffline();
   await plan.click();
   await app.getByText(/1 split saved on this device/).waitFor();
+  assert.deepEqual(await app.evaluate(() => window.sent), []);
   await app.context().setOffline(false);
+  await setDeviceOffline(false);
   await app.waitForFunction(() => window.sent.length && localStorage.milepost_pending_splits_v1 === '[]');
   await app.evaluate(() => window.dispatchEvent(new Event('online')));
   assert.deepEqual(await app.evaluate(() => window.sent), [id]);
+  await session.detach();
   console.log('PASS hub retry, offline plan, quota failure, recovery, reload and one confirmed split');
 }

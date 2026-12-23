@@ -36,8 +36,7 @@ jobs:
       - name: Run Android unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache
 
-      - name: Collect Android lint baseline
-        continue-on-error: true
+      - name: Run Android lint
         run: ./gradlew :app:lintDebug --no-daemon --no-configuration-cache
 
       - name: Upload lint report
