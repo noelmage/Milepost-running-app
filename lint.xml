@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- CodeQL 2.27.7 cannot analyze Kotlin 2.5.0. Keep future updates visible. -->
+    <issue id="NewerVersionAvailable">
+        <ignore regexp="org\.jetbrains\.kotlin\.plugin\.compose than 2\.4\.21 is available: 2\.5\.0$" />
+    </issue>
+</lint>
