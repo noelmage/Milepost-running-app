@@ -11,7 +11,7 @@ Run commands from the repository root. The lockfiles at the root, in `web` and i
 | Web, Node 24 | `npm --prefix web ci`, then `npm --prefix web run lint`, `npm --prefix web test` and `npm --prefix web run build` | [Web](.github/workflows/web-unit-tests.yml) |
 | Cloud Functions, Node 22 | `npm --prefix functions ci` and `npm --prefix functions test` | [Functions](.github/workflows/cloud-functions-tests.yml) |
 | Firestore rules, Node 24 and Java 25 | `npm ci` and `npm run test:firestore-rules` against a local demo emulator on port 8085 | [Rules](.github/workflows/firestore-rules-tests.yml) |
-| Android, Java 21 and SDK 36.1 | `./gradlew :app:testDebugUnitTest :app:assembleDebug` and `./gradlew :app:lintDebug` | [Android](.github/workflows/android-unit-tests.yml) |
+| Android, Java 21 and SDK 37.2 | `./gradlew :app:testDebugUnitTest :app:assembleDebug` and `./gradlew :app:lintDebug` | [Android](.github/workflows/android-unit-tests.yml) |
 
 For browser checks, run `npx playwright install chromium` inside `web` or set `BROWSER_PATH` to an installed Chromium browser. After building, run `npm --prefix web run test:browser`. Use a clean checkout without Firebase build-time overrides for the simulated first-use scenario. The suite uses loopback and synthetic user data. It covers service-worker reloads, a simulated signed-in session, keyboard controls, map rendering and queue recovery. Use an actual test project for device-to-device checks.
 

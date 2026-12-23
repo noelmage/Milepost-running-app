@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -11,6 +12,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+  @Test
+  @Config(sdk = [25, 37])
+  fun `launcher resolves before and after adaptive icon support`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    assertNotNull(context.getDrawable(R.mipmap.ic_launcher))
+  }
 
   @Test
   fun `read string from context`() {

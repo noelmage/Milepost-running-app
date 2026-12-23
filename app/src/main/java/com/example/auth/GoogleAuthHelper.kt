@@ -10,6 +10,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -83,6 +84,9 @@ fun attemptAutoSignIn(
             } else {
                 onUnauthenticated()
             }
+        } catch (_: NoCredentialException) {
+            // No previously authorized Google account. Show the interactive sign-in.
+            onUnauthenticated()
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -123,6 +127,8 @@ fun onGoogleSignInClicked(
             } else {
                 onAuthError("Unexpected credential type received.")
             }
+        } catch (_: NoCredentialException) {
+            onAuthError("No Google account is available. Add an account on this device and try again.")
         } catch (_: GetCredentialCancellationException) {
             onAuthCancelled()
         } catch (e: Exception) {

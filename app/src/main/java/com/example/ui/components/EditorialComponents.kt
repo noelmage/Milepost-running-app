@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -77,15 +78,13 @@ object MapsNavigationHelper {
             return
         }
         val cleanAddress = address.trim().take(160)
-        val primaryUri = Uri.parse(
-            buildPrimaryUriString(
-                latitude = latitude,
-                longitude = longitude,
-                label = label,
-                drivingMode = drivingMode,
-                address = cleanAddress
-            )
-        )
+        val primaryUri = buildPrimaryUriString(
+            latitude = latitude,
+            longitude = longitude,
+            label = label,
+            drivingMode = drivingMode,
+            address = cleanAddress
+        ).toUri()
         val intent = Intent(Intent.ACTION_VIEW, primaryUri).apply {
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -94,7 +93,7 @@ object MapsNavigationHelper {
         } catch (_: ActivityNotFoundException) {
             val modeParam = if (drivingMode) "&travelmode=driving" else ""
             val dest = if (cleanAddress.contains(",")) Uri.encode(cleanAddress) else "$latitude,$longitude"
-            val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$dest$modeParam")
+            val webUri = "https://www.google.com/maps/dir/?api=1&destination=$dest$modeParam".toUri()
             val fallback = Intent(Intent.ACTION_VIEW, webUri).apply {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

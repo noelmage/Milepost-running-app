@@ -241,11 +241,11 @@ object GpxRouteParser {
             val pt = ViewingSpotOptimizer.interpolatePointAtKm(points, targetKm)
             val alreadyClose = spots.any { kotlin.math.abs(it.distanceKm - targetKm) < totalKm * 0.06 }
             if (!alreadyClose) {
-                val miles = targetKm / KM_PER_MILE
+                val distance = RaceFormatters.formatDistanceValue(targetKm, useMiles = true)
                 val label = when {
-                    frac >= 0.94 -> "Final Stretch (${String.format("%.1f", miles)} mi)"
-                    frac in 0.48..0.55 -> "Halfway Hub (${String.format("%.1f", miles)} mi)"
-                    else -> "Course Milepost ${idx + 1} (${String.format("%.1f", miles)} mi)"
+                    frac >= 0.94 -> "Final Stretch ($distance)"
+                    frac in 0.48..0.55 -> "Halfway Hub ($distance)"
+                    else -> "Course Milepost ${idx + 1} ($distance)"
                 }
                 // Check if route loops back near this point later (double-sight bonus!)
                 val laterLoopPoint = points.firstOrNull {

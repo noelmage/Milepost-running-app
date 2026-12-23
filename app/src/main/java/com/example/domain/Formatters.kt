@@ -4,20 +4,35 @@ import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object RaceFormatters {
 
-    private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
-    private val dateTimeFormat = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault())
+    // SimpleDateFormat is mutable. Reuse it only on its own thread and refresh
+    // it when the phone changes locale or time zone during a race.
+    private class Formats(val locale: Locale, val zone: TimeZone) {
+        val clock = SimpleDateFormat("h:mm a", locale).apply { timeZone = zone }
+        val dateTime = SimpleDateFormat("EEE, MMM d · h:mm a", locale).apply { timeZone = zone }
+    }
 
-    fun formatClockTime(epochMillis: Long): String = timeFormat.format(Date(epochMillis))
+    private val localFormats = ThreadLocal<Formats>()
+
+    private fun formats(): Formats {
+        val locale = Locale.getDefault()
+        val zone = TimeZone.getDefault()
+        val cached = localFormats.get()
+        if (cached != null && cached.locale == locale && cached.zone == zone) return cached
+        return Formats(locale, zone).also { localFormats.set(it) }
+    }
+
+    fun formatClockTime(epochMillis: Long): String = formats().clock.format(Date(epochMillis))
 
     fun formatRaceDate(epochMillis: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM)
         .format(Date(epochMillis))
 
-    fun formatDateTime(epochMillis: Long): String = dateTimeFormat.format(Date(epochMillis))
+    fun formatDateTime(epochMillis: Long): String = formats().dateTime.format(Date(epochMillis))
 
     fun formatDurationHms(totalSeconds: Int): String {
         val safe = totalSeconds.coerceAtLeast(0)

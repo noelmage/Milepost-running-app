@@ -13,7 +13,7 @@ buildscript {
       classpath("org.apache.commons:commons-lang3:3.18.0") {
         because("Use a patched version with commons-compress in SDK tooling.")
       }
-      classpath("com.google.guava:guava:33.7.2-jre") {
+      classpath("com.google.guava:guava:33.8.0-jre") {
         because("Fixes GHSA/Dependabot #55 in AGP buildscript classpath.")
       }
       classpath("org.bitbucket.b_c:jose4j:0.9.6") {

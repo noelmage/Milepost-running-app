@@ -1,7 +1,7 @@
 package com.example.domain
 
-import android.net.Uri
 import android.util.Xml
+import androidx.core.net.toUri
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -28,7 +28,7 @@ object RouteImportEngine {
         if (MAP_ID_REGEX.matches(trimmed)) return trimmed
 
         val parsed = try {
-            Uri.parse(trimmed)
+            trimmed.toUri()
         } catch (_: Exception) {
             return null
         }
@@ -457,11 +457,11 @@ object RouteImportEngine {
             val alreadyNear = spots.any { abs(it.distanceKm - targetKm) < totalKm * 0.07 }
             if (!alreadyNear) {
                 val pt = ViewingSpotOptimizer.interpolatePointAtKm(points, targetKm)
-                val miles = targetKm / KM_PER_MILE
+                val distance = RaceFormatters.formatDistanceValue(targetKm, useMiles = true)
                 val label = when {
-                    frac >= 0.94 -> "Final Stretch (${String.format("%.1f", miles)} mi)"
-                    frac in 0.48..0.55 -> "Halfway Point (${String.format("%.1f", miles)} mi)"
-                    else -> "Milepost ${idx + 1} (${String.format("%.1f", miles)} mi)"
+                    frac >= 0.94 -> "Final Stretch ($distance)"
+                    frac in 0.48..0.55 -> "Halfway Point ($distance)"
+                    else -> "Milepost ${idx + 1} ($distance)"
                 }
                 val loopLater = points.firstOrNull {
                     it.km > targetKm + 4.0 &&

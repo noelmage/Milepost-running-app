@@ -103,7 +103,10 @@ internal class PendingSplitQueue(private val preferences: SharedPreferences) {
                             .put("observedAtEpochMillis", split.observedAtEpochMillis)
                             .put("state", split.state.name))
                     }
-                    check(preferences.edit().putString("splits", array.toString()).commit()) {
+                    // Publish only after a successful disk write. KTX edit discards commit's result.
+                    val editor = preferences.edit()
+                    editor.putString("splits", array.toString())
+                    check(editor.commit()) {
                         "Could not save the split on this phone."
                     }
                     state.value = next

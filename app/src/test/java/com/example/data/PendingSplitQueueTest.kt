@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import com.example.domain.CheerPlan
 import com.example.domain.PaceProjectionEngine
@@ -17,12 +18,27 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36, 37])
 class PendingSplitQueueTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val split = PendingSplit(
         "split-1", "crew-1", "plan-1", 10.0, 3600, "Spotted at the bridge", 1_800_000_000_000L
     )
+
+    @Test
+    fun failedDiskWriteDoesNotPublishASavedSplit() = runBlocking {
+        val prefs = context.getSharedPreferences("split-failure", Context.MODE_PRIVATE)
+        val failing = object : SharedPreferences by prefs {
+            override fun edit(): SharedPreferences.Editor =
+                object : SharedPreferences.Editor by prefs.edit() {
+                    override fun commit() = false
+                }
+        }
+        val queue = PendingSplitQueue(failing)
+        val failure = runCatching { queue.add(split) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertTrue(queue.splits.value.isEmpty())
+    }
 
     @Test
     fun pendingSplitRetainsItsIdentityAndObservationTimeAfterReload() = runBlocking {
