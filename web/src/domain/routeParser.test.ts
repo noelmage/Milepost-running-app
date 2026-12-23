@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { generateRouteCandidates, rankSuggestions } from './suggestedSpotRanker';
 import { describe, expect, it } from 'vitest';
 import { snapPointToRoute } from './addressImport';
 import { RoutePoint } from './models';
@@ -6,26 +9,21 @@ import { parseRouteXml, simplifyRoutePoints } from './routeParser';
 
 describe('parseRouteXml', () => {
   it('parses a valid GPX track and generates candidate viewing spots', () => {
-    const gpx = `<?xml version="1.0" encoding="UTF-8"?>
-      <gpx version="1.1">
-        <trk>
-          <name>Riverfront 10K</name>
-          <trkseg>
-            <trkpt lat="34.7267" lon="-86.5906" />
-            <trkpt lat="34.7450" lon="-86.5906" />
-            <trkpt lat="34.7650" lon="-86.5906" />
-            <trkpt lat="34.7900" lon="-86.5906" />
-            <trkpt lat="34.8165" lon="-86.5906" />
-          </trkseg>
-        </trk>
-      </gpx>`;
-
+    const gpx = fs.readFileSync(path.resolve(__dirname, '../../../shared/riverfront.gpx'), 'utf8');
     const parsed = parseRouteXml(gpx, 'Fallback');
     expect(parsed.name).toBe('Riverfront 10K');
     expect(parsed.totalDistanceKm).toBeGreaterThan(9.5);
     expect(parsed.totalDistanceKm).toBeLessThan(10.5);
     expect(parsed.routePoints.length).toBe(5);
     expect(parsed.candidateSpots.length).toBeGreaterThanOrEqual(4);
+
+    const candidates = generateRouteCandidates(parsed.routePoints, parsed.totalDistanceKm, false);
+    const ranking = rankSuggestions({
+      candidates, existingSpots: [{ ...candidates[0], id: 's', spotType: 'CHEER' }],
+      skippedSpotIds: new Set(['s']), waveStartEpochMillis: 1_800_000_000_000,
+      projectedPaceSecPerKm: 300, travelMode: 'WALK', trafficLevel: 'LIGHT', arrivalBufferMinutes: 10,
+    });
+    expect(ranking.map(item => candidates.indexOf(item.candidate))).toEqual([1, 2, 3, 4, 0]);
   });
 
   it('parses a KML LineString and downsamples large tracks to <= 95 points', () => {

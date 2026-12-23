@@ -1,3 +1,4 @@
+import { Dialog } from './Dialog';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -176,11 +177,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
     return anchorItem.runnerEtaEpochMillis + 10 * 60_000;
   };
 
-  const suggestedMeetupEpoch = useMemo(
-    () => computeSuggestedMeetupEpoch(anchorIndex),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [anchorIndex, cheerScheduleItems, plan.waveStartEpochMillis],
-  );
+  const suggestedMeetupEpoch = computeSuggestedMeetupEpoch(anchorIndex);
   const [meetupEpochMillis, setMeetupEpochMillis] = useState<number>(() =>
     computeSuggestedMeetupEpoch(cheerScheduleItems.length > 0 ? 0 : -1),
   );
@@ -343,12 +340,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Expand Your Race-Day Plan"
-    >
+    <Dialog label="Expand Your Race-Day Plan" onDismiss={() => { if (!busy) onClose(); }}>
       <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl sm:p-6">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
@@ -818,7 +810,7 @@ export const AddStopModal: React.FC<AddStopModalProps> = ({
           </form>
         ) : null}
       </div>
-    </div>
+    </Dialog>
   );
 };
 
@@ -859,12 +851,7 @@ export const EditBreakTimeModal: React.FC<EditBreakTimeModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Edit meetup time for ${spot.name}`}
-    >
+    <Dialog label={`Edit meetup time for ${spot.name}`} onDismiss={() => { if (!busy) onClose(); }}>
       <div className="w-full max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl sm:p-6">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -915,6 +902,6 @@ export const EditBreakTimeModal: React.FC<EditBreakTimeModalProps> = ({
           </div>
         </form>
       </div>
-    </div>
+    </Dialog>
   );
 };

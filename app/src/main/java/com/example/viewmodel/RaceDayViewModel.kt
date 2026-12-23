@@ -24,6 +24,7 @@ import com.example.domain.PaceProjectionEngine
 import com.example.domain.ParsedGpxCourse
 import com.example.domain.PresetMarathonCourses
 import com.example.domain.RaceStatus
+import com.example.domain.RaceTiming
 import com.example.domain.RoutePoint
 import com.example.domain.SplitCheckIn
 import com.example.domain.SpotType
@@ -89,6 +90,35 @@ class RaceDayViewModel internal constructor(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    // This cache belongs to one plan and one serialized flow collector.
+    private data class RouteKey(
+        val preset: String, val points: List<RoutePoint>, val distance: Double, val miles: Boolean
+    )
+    private data class RankingKey(
+        val route: RouteKey, val spots: List<ViewingSpot>, val skipped: Set<String>,
+        val start: Long, val pace: Int, val mode: TravelMode, val traffic: TrafficLevel,
+        val buffer: Int, val latest: SplitCheckIn?
+    )
+    private var lastRanking: RankingKey? = null
+    private var candidates: List<CandidateSpot> = emptyList()
+    private var suggestions: List<SuggestedSpotOption> = emptyList()
+
+    private fun rankIfChanged(key: RankingKey): List<SuggestedSpotOption> {
+        if (key == lastRanking) return suggestions
+        if (key.route != lastRanking?.route) {
+            candidates = with(key.route) {
+                SuggestedSpotRanker.courseCandidatesForPlan(preset, points, distance, miles)
+            }
+        }
+        suggestions = with(key) {
+            SuggestedSpotRanker.rankSuggestions(
+                candidates, spots, skipped, start, pace, mode, traffic, buffer, latest
+            )
+        }
+        lastRanking = key
+        return suggestions
+    }
+
     private val clockTicker = flow {
         while (true) {
             emit(System.currentTimeMillis())
@@ -126,8 +156,9 @@ class RaceDayViewModel internal constructor(
             val projectionPlan = if (firstLocal != null) plan.copy(waveStartEpochMillis = start) else plan
             val liveElapsed = when (status) {
                 RaceStatus.LIVE -> ((nowMillis - start) / 1000L).toInt().coerceAtLeast(0)
-                RaceStatus.FINISHED -> splits.maxOfOrNull { it.elapsedSeconds }
-                    ?: (plan.totalDistanceKm * plan.targetPaceSecPerKm).toInt()
+                RaceStatus.FINISHED -> RaceTiming.finishedSeconds(
+                    splits.map { it.elapsedSeconds }, plan.totalDistanceKm, plan.targetPaceSecPerKm
+                )
                 RaceStatus.PLANNED -> if (firstLocal == null) 0 else ((nowMillis - start) / 1000L).toInt().coerceAtLeast(0)
             }
             val effectiveElapsed = previewSec ?: liveElapsed
@@ -149,22 +180,12 @@ class RaceDayViewModel internal constructor(
                 effectiveElapsedSeconds = effectiveElapsed,
                 previewModeActive = previewSec != null
             )
-            val courseCandidates = SuggestedSpotRanker.courseCandidatesForPlan(
-                presetCourseId = plan.presetCourseId,
-                routePoints = routePoints,
-                totalDistanceKm = plan.totalDistanceKm,
-                useMiles = plan.useMiles
-            )
-            val suggestedSpots = SuggestedSpotRanker.rankSuggestions(
-                candidates = courseCandidates,
-                existingSpots = spots,
-                skippedSpotIds = mySkippedIds,
-                waveStartEpochMillis = start,
-                projectedPaceSecPerKm = telemetry.projectedPaceSecPerKm,
-                travelMode = plan.parsedTravelMode(),
-                trafficLevel = plan.parsedTrafficLevel(),
-                arrivalBufferMinutes = plan.arrivalBufferMinutes,
-                latestSplit = splits.maxByOrNull { it.distanceKm }
+            val suggestedSpots = rankIfChanged(
+                RankingKey(
+                    RouteKey(plan.presetCourseId, routePoints, plan.totalDistanceKm, plan.useMiles),
+                    spots, mySkippedIds, start, telemetry.projectedPaceSecPerKm, plan.parsedTravelMode(),
+                    plan.parsedTrafficLevel(), plan.arrivalBufferMinutes, splits.maxByOrNull { it.distanceKm }
+                )
             )
             UiState.Success(
                 RaceDayBundle(

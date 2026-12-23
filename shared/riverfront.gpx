@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>Riverfront 10K</name>
+    <trkseg>
+      <trkpt lat="34.7267" lon="-86.5906" />
+      <trkpt lat="34.7450" lon="-86.5906" />
+      <trkpt lat="34.7650" lon="-86.5906" />
+      <trkpt lat="34.7900" lon="-86.5906" />
+      <trkpt lat="34.8165" lon="-86.5906" />
+    </trkseg>
+  </trk>
+</gpx>

@@ -36,7 +36,7 @@ export function pendingSplitToCheckIn(pending: PendingSplit): SplitCheckIn {
     observedAtEpochMillis: pending.observedAtEpochMillis,
     recordedByUid: pending.userId,
     verifiedAuthorName:
-      pending.state === 'REJECTED' ? 'Sync failed' : 'Saved on this device',
+      pending.state === 'REJECTED' ? 'Sync failed' : 'Your split',
     note: pending.note,
     createdAtMillis: pending.observedAtEpochMillis,
   };
@@ -48,13 +48,23 @@ export class PendingSplitQueue {
   private items: PendingSplit[] = [];
   private listeners = new Set<(items: PendingSplit[]) => void>();
   private sending = false;
+  private readFailed = false;
+  private writeFailed = false;
+
+  get storageFailed(): boolean {
+    return this.readFailed || this.writeFailed;
+  }
 
   constructor(storage?: StorageAdapter | null, storageKey = DEFAULT_STORAGE_KEY) {
     this.storage =
       storage !== undefined
         ? storage
         : typeof window !== 'undefined'
-          ? window.localStorage
+          ? {
+              // Access to the property itself can throw in private browsing.
+              getItem: key => window.localStorage.getItem(key),
+              setItem: (key, value) => window.localStorage.setItem(key, value),
+            }
           : null;
     this.storageKey = storageKey;
     this.items = this.load();
@@ -64,9 +74,10 @@ export class PendingSplitQueue {
     if (!this.storage) return [];
     try {
       const raw = this.storage.getItem(this.storageKey);
+      this.readFailed = false;
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
+      if (!Array.isArray(parsed)) throw new Error('Invalid split queue');
       return parsed.filter(
         (item): item is PendingSplit =>
           item &&
@@ -78,16 +89,30 @@ export class PendingSplitQueue {
           typeof item.observedAtEpochMillis === 'number',
       );
     } catch {
+      this.readFailed = true;
       return [];
     }
   }
 
+  retryStorage(): boolean {
+    this.persist();
+    return !this.storageFailed;
+  }
+
   private persist(): void {
-    if (this.storage) {
+    // Never overwrite an unread queue. Merge by stable ID when reads recover.
+    if (this.readFailed) {
+      const stored = this.load();
+      const ids = new Set(this.items.map(item => item.id));
+      this.items = [...stored.filter(item => !ids.has(item.id)), ...this.items];
+    }
+    this.writeFailed = true;
+    if (this.storage && !this.readFailed) {
       try {
         this.storage.setItem(this.storageKey, JSON.stringify(this.items));
+        this.writeFailed = false;
       } catch {
-        // Ignore quota errors
+        // Keep the in-memory copy available for immediate sync and retry.
       }
     }
     const snapshot = [...this.items];
@@ -189,6 +214,8 @@ export class PendingSplitQueue {
             code === 'functions/permission-denied' ||
             code === 'functions/invalid-argument' ||
             code === 'functions/not-found' ||
+            code === 'functions/failed-precondition' ||
+            code === 'functions/already-exists' ||
             code === 'permission-denied' ||
             code === 'invalid-argument'
           ) {

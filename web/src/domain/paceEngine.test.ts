@@ -13,6 +13,7 @@ import {
   computePaceFromStartAndFinish,
   computeProjectedPaceSecPerKm,
   computeSchedule,
+  finishedSeconds,
   computeTelemetry,
   mergeRaceSplits,
   optimizeSpots,
@@ -72,6 +73,15 @@ interface FixtureFile {
   version: number;
   cases: FixtureCase[];
 }
+
+it('freezes the race clock at the same time as Android', () => {
+  const csv = fs.readFileSync(path.resolve(__dirname, '../../../shared/finished-race.csv'), 'utf8');
+  for (const line of csv.trim().split(/\r?\n/).slice(1)) {
+    const [distance, pace, times, expected] = line.split(',');
+    const splits = times ? times.split(' ').map(t => ({ elapsedSeconds: Number(t) })) : [];
+    expect(finishedSeconds(Number(distance), Number(pace), splits)).toBe(Number(expected));
+  }
+});
 
 function loadFixtures(): FixtureFile {
   const fixturePath = path.resolve(__dirname, '../../../shared/eta-parity-fixtures.json');

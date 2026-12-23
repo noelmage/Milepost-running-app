@@ -2,6 +2,10 @@ name: Android unit tests
 
 on: [push, pull_request]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -31,6 +35,18 @@ jobs:
 
       - name: Run Android unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache
+
+      - name: Collect Android lint baseline
+        continue-on-error: true
+        run: ./gradlew :app:lintDebug --no-daemon --no-configuration-cache
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
 
       - name: Upload test results
         if: always()

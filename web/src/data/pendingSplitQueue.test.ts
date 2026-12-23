@@ -29,6 +29,55 @@ describe('PendingSplitQueue (Web Offline Queue)', () => {
     observedAtEpochMillis: 1_800_000_000_000,
   };
 
+  it('reports quota errors, retries storage and replays the same split once', async () => {
+    const storage = new MemoryStorage();
+    const write = storage.setItem.bind(storage);
+    storage.setItem = () => { throw new Error('Quota exceeded'); };
+    const queue = new PendingSplitQueue(storage);
+    queue.add(sample);
+    expect(queue.storageFailed).toBe(true);
+    expect(queue.getAll()[0].id).toBe(sample.id);
+    expect(new PendingSplitQueue(storage).getAll()).toEqual([]);
+    storage.setItem = write;
+    expect(queue.retryStorage()).toBe(true);
+    const restored = new PendingSplitQueue(storage);
+    const sent: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      await restored.sendWaiting(sample.userId, () => true, async split => {
+        sent.push(split.id);
+        return {};
+      });
+    }
+    expect(sent).toEqual([sample.id]);
+    restored.reconcileWithServer(sample.planId, new Set(sent));
+    expect(new PendingSplitQueue(storage).getAll()).toEqual([]);
+  });
+
+  it('preserves previously unreadable splits when storage recovers', () => {
+    const storage = new MemoryStorage();
+    new PendingSplitQueue(storage).add(sample);
+    const read = storage.getItem.bind(storage);
+    storage.getItem = () => { throw new Error('Access denied'); };
+    const queue = new PendingSplitQueue(storage);
+    expect(queue.storageFailed).toBe(true);
+    queue.add({ ...sample, id: 'another' });
+    storage.getItem = read;
+    expect(queue.retryStorage()).toBe(true);
+    expect(new PendingSplitQueue(storage).getAll().map(s => s.id)).toEqual([sample.id, 'another']);
+  });
+
+  it('marks permanent rejections without blocking later valid sightings', async () => {
+    const queue = new PendingSplitQueue(new MemoryStorage());
+    queue.add(sample);
+    queue.add({ ...sample, id: 'next' });
+    const result = await queue.sendWaiting(sample.userId, () => true, async split => {
+      if (split.id === sample.id) throw { code: 'functions/failed-precondition', message: 'Race finished' };
+      return {};
+    });
+    expect(result).toEqual({ allProcessed: true, sentCount: 1, rejectedCount: 1 });
+    expect(queue.getAll().map(s => s.state)).toEqual(['REJECTED', 'SENT']);
+  });
+
   it('retains identity and observation timestamp across reload', () => {
     const storage = new MemoryStorage();
     const queue = new PendingSplitQueue(storage);

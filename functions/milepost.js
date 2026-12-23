@@ -25,8 +25,9 @@ function generateCode() {
 
 function createMilepostHandlers({
   db, getUser, serverTimestamp, HttpsError, clock = Date.now, logCleanupFailure, logCrewCodeGuessing,
+  logPerformance = () => {},
 }) {
-  const planDeletion = createPlanDeletion({ db, HttpsError, clock, logCleanupFailure });
+  const planDeletion = createPlanDeletion({ db, HttpsError, clock, logCleanupFailure, logPerformance });
   function requireUser(request) {
     const uid = request.auth?.uid;
     if (typeof uid !== "string" || !ID_PATTERN.test(uid)) {
@@ -154,6 +155,7 @@ function createMilepostHandlers({
 
     const attemptRef = db.collection("crewJoinLimits").doc(uid);
     const invitationRef = db.collection("shareCodes").doc(code);
+    let profile;
     const result = await db.runTransaction(async (transaction) => {
       const previous = (await transaction.get(attemptRef)).data();
       const now = clock();
@@ -196,7 +198,7 @@ function createMilepostHandlers({
       }
       const crewRef = planRef.collection("crew").doc(uid);
       const crew = await transaction.get(crewRef);
-      const displayName = crew.exists ? null : await googleDisplayName(uid);
+      const displayName = crew.exists ? null : await (profile ??= googleDisplayName(uid));
 
       if (!alreadyMember) {
         transaction.update(planRef, {
@@ -316,46 +318,67 @@ function createMilepostHandlers({
     const receiptRef = planRef.collection("splitReceipts").doc(splitId);
     const observationTime = Math.min(observedAtEpochMillis ?? receivedAt, receivedAt);
     const estimatedStartMillis = Math.max(1, observationTime - elapsedSeconds * 1000);
-    return db.runTransaction(async (transaction) => {
-      const plan = (await transaction.get(planRef)).data();
-      if (!plan?.memberUids.includes(uid)) {
-        throw new HttpsError("permission-denied", "Only crew members can log splits.");
-      }
-      const previousSplit = (await transaction.get(splitRef)).data();
-      if (previousSplit?.recordedByUid === uid) {
-        return { startedRace: previousSplit.startedRace === true };
-      }
-      if (previousSplit) {
-        throw new HttpsError("already-exists", "This split could not be saved. Try again.");
-      }
-      const receipt = (await transaction.get(receiptRef)).data();
-      if (receipt) {
-        if (receipt.recordedByUid === uid) return { removed: true };
-        throw new HttpsError("already-exists", "This split could not be saved. Try again.");
-      }
-      if (plan.raceStatus === "FINISHED") {
-        throw new HttpsError("failed-precondition", "This race is finished.");
-      }
+    let profile;
+    let attempts = 0;
+    let outcome;
+    const started = performance.now();
+    try {
+      const result = await db.runTransaction(async (transaction) => {
+        attempts++;
+        outcome = "created";
+        const plan = (await transaction.get(planRef)).data();
+        if (!plan?.memberUids.includes(uid)) {
+          throw new HttpsError("permission-denied", "Only crew members can log splits.");
+        }
+        const [split, receiptDoc] = await transaction.getAll(splitRef, receiptRef);
+        const previousSplit = split.data();
+        if (previousSplit?.recordedByUid === uid) {
+          outcome = "replay";
+          return { startedRace: previousSplit.startedRace === true };
+        }
+        if (previousSplit) {
+          throw new HttpsError("already-exists", "This split could not be saved. Try again.");
+        }
+        const receipt = receiptDoc.data();
+        if (receipt) {
+          if (receipt.recordedByUid === uid) {
+            outcome = "removed";
+            return { removed: true };
+          }
+          throw new HttpsError("already-exists", "This split could not be saved. Try again.");
+        }
+        if (plan.raceStatus === "FINISHED") {
+          throw new HttpsError("failed-precondition", "This race is finished.");
+        }
 
-      const verifiedAuthorName = await googleDisplayName(uid);
-      const startedRace = plan.raceStatus === "PLANNED";
-      transaction.create(splitRef, {
-        distanceKm, elapsedSeconds, note, recordedByUid: uid,
-        ...(observedAtEpochMillis === undefined ? {} : { observedAtEpochMillis: observationTime }),
-        recordedByName: verifiedAuthorName, verifiedAuthorName, startedRace, createdAt: serverTimestamp(),
-      });
-      // Keep retries from recreating a split after a crew member has removed it.
-      transaction.create(receiptRef, { recordedByUid: uid });
-      if (startedRace) {
-        transaction.update(planRef, {
-          raceStatus: "LIVE",
-          waveStartEpochMillis: estimatedStartMillis,
-          startTimeSetBySplit: true,
-          updatedAt: serverTimestamp(),
+        const verifiedAuthorName = await (profile ??= googleDisplayName(uid));
+        const startedRace = plan.raceStatus === "PLANNED";
+        transaction.create(splitRef, {
+          distanceKm, elapsedSeconds, note, recordedByUid: uid,
+          ...(observedAtEpochMillis === undefined ? {} : { observedAtEpochMillis: observationTime }),
+          recordedByName: verifiedAuthorName, verifiedAuthorName, startedRace, createdAt: serverTimestamp(),
         });
-      }
-      return { startedRace };
-    });
+        // Keep retries from recreating a split after a crew member has removed it.
+        transaction.create(receiptRef, { recordedByUid: uid });
+        if (startedRace) {
+          transaction.update(planRef, {
+            raceStatus: "LIVE",
+            waveStartEpochMillis: estimatedStartMillis,
+            startTimeSetBySplit: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return { startedRace };
+      });
+      return result;
+    } catch (error) {
+      outcome = "failed";
+      throw error;
+    } finally {
+      logPerformance({
+        operation: "split", attempts, outcome, durationMs: Math.round(performance.now() - started),
+      });
+    }
   }
 
   async function deleteCheerPlan(request) {

@@ -85,8 +85,10 @@ export const CourseMap: React.FC<CourseMapProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement>(null);
+  const progressCanvasRef = useRef<HTMLCanvasElement>(null);
   const pulseCanvasRef = useRef<HTMLCanvasElement>(null);
 
+  const [visible, setVisible] = useState(false);
   const [size, setSize] = useState({ width: 320, height: 320 });
   const [transform, setTransform] = useState<ViewportTransform>({ zoom: 1, panX: 0, panY: 0 });
   const [showRoads, setShowRoads] = useState(true);
@@ -112,7 +114,9 @@ export const CourseMap: React.FC<CourseMapProps> = ({
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
+      const shown = rect.width > 0 && rect.height > 0;
+      setVisible(shown);
+      if (shown) {
         setSize({ width: rect.width, height: rect.height });
       }
     };
@@ -124,19 +128,18 @@ export const CourseMap: React.FC<CourseMapProps> = ({
 
   // Fetch regional OSM major roads (cached 14 days in localStorage)
   useEffect(() => {
-    let cancelled = false;
-    loadMajorRoadsForRoute(routePoints).then((loaded) => {
-      if (!cancelled) setRoads(loaded);
+    if (!visible || !showRoads) return;
+    const controller = new AbortController();
+    loadMajorRoadsForRoute(routePoints, controller.signal).then(loaded => {
+      if (!controller.signal.aborted) setRoads(loaded);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [routePoints]);
+    return () => controller.abort();
+  }, [routePoints, visible, showRoads]);
 
   // Reset pan/zoom when course changes
   useEffect(() => {
     setTransform({ zoom: 1, panX: 0, panY: 0 });
-  }, [bounds]);
+  }, [bounds.minLat, bounds.maxLat, bounds.minLng, bounds.maxLng]);
 
   const project = useCallback(
     (lat: number, lng: number, tf: ViewportTransform = transform): [number, number] => {
@@ -165,16 +168,27 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       const y = (baseY - cy) * tf.zoom + cy + tf.panY;
       return [x, y];
     },
-    [bounds, size.height, size.width, transform],
+    [bounds.minLat, bounds.maxLat, bounds.minLng, bounds.maxLng, size.height, size.width, transform],
   );
 
-  // Draw static base map (roads, grid, route ribbon, spot markers) ONLY when inputs change
+  // Resize backing buffers only when dimensions change, never on clock ticks.
+  useEffect(() => {
+    if (!visible) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.round(size.width * dpr);
+    const height = Math.round(size.height * dpr);
+    for (const canvas of [baseCanvasRef.current, progressCanvasRef.current, pulseCanvasRef.current]) {
+      if (!canvas) continue;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+    }
+  }, [visible, size]);
+
+  // Roads and route geometry stay fixed as the runner advances.
   useEffect(() => {
     const canvas = baseCanvasRef.current;
-    if (!canvas) return;
+    if (!visible || !canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(size.width * dpr);
-    canvas.height = Math.round(size.height * dpr);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -246,6 +260,21 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       ctx.lineWidth = 4.5;
       ctx.stroke();
 
+    }
+  }, [visible, isDark, project, roads, routePoints, showRoads, size, transform.zoom]);
+
+  useEffect(() => {
+    const canvas = progressCanvasRef.current;
+    if (!visible || !canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size.width, size.height);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (routePoints.length >= 2) {
+      const [sx, sy] = project(routePoints[0].lat, routePoints[0].lng);
       // Completed portion up to runnerPosition.km
       if (runnerPosition.km > 0.05) {
         ctx.beginPath();
@@ -435,14 +464,13 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       }
     });
   }, [
+    visible,
     isDark,
     project,
-    roads,
     routePoints,
     runnerPosition,
     schedule,
     selectedSpotId,
-    showRoads,
     size.height,
     size.width,
     transform.zoom,
@@ -452,18 +480,20 @@ export const CourseMap: React.FC<CourseMapProps> = ({
   // Isolated lightweight runner pulse animation overlay
   useEffect(() => {
     const canvas = pulseCanvasRef.current;
-    if (!canvas || routePoints.length < 2) return;
+    if (!visible || !canvas) return;
+    if (routePoints.length < 2) {
+      canvas.getContext('2d')?.clearRect(0, 0, size.width, size.height);
+      return;
+    }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(size.width * dpr);
-    canvas.height = Math.round(size.height * dpr);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     let rafId = 0;
-    const start = performance.now();
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const drawFrame = (now: number) => {
-      const t = ((now - start) % 1600) / 1600;
+      const t = reduceMotion ? 1 : (now % 1600) / 1600;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size.width, size.height);
 
@@ -487,12 +517,12 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       ctx.strokeStyle = '#FFFFFF';
       ctx.stroke();
 
-      rafId = window.requestAnimationFrame(drawFrame);
+      if (!reduceMotion) rafId = window.requestAnimationFrame(drawFrame);
     };
 
     rafId = window.requestAnimationFrame(drawFrame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isDark, project, routePoints.length, runnerPosition.lat, runnerPosition.lng, size.height, size.width]);
+  }, [visible, isDark, project, routePoints.length, runnerPosition.lat, runnerPosition.lng, size.height, size.width]);
 
   // Pointer & touch interactions: pan, pinch-zoom, tap-spot, long-press route to pin
   const gestureRef = useRef<{
@@ -519,6 +549,14 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       gestureRef.current.longPressTimer = null;
     }
   };
+
+  useEffect(() => {
+    const gesture = gestureRef.current;
+    return () => {
+      if (gesture.longPressTimer !== null) window.clearTimeout(gesture.longPressTimer);
+      gesture.pointers.clear();
+    };
+  }, [visible]);
 
   const findNearestRoutePoint = useCallback(
     (clientX: number, clientY: number): RoutePoint | null => {
@@ -668,6 +706,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       aria-label="Interactive marathon course map"
     >
       <canvas ref={baseCanvasRef} className="absolute inset-0 h-full w-full" />
+      <canvas ref={progressCanvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
       <canvas ref={pulseCanvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
       {/* Top-right Controls */}
@@ -675,6 +714,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
         <button
           type="button"
           onClick={() => setShowRoads((v) => !v)}
+          aria-pressed={showRoads}
           title="Toggle major roads overlay"
           className={`flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold shadow-sm transition ${
             showRoads
@@ -690,7 +730,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
             type="button"
             onClick={() => zoomBy(1.35)}
             aria-label="Zoom in"
-            className="flex h-9 w-9 items-center justify-center text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
+            className="flex h-11 w-11 items-center justify-center text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
           >
             <Plus className="h-4 w-4" />
           </button>
@@ -698,7 +738,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
             type="button"
             onClick={() => zoomBy(1 / 1.35)}
             aria-label="Zoom out"
-            className="flex h-9 w-9 items-center justify-center border-t border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
+            className="flex h-11 w-11 items-center justify-center border-t border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--surface-variant)]"
           >
             <Minus className="h-4 w-4" />
           </button>
@@ -707,7 +747,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
               type="button"
               onClick={() => setTransform({ zoom: 1, panX: 0, panY: 0 })}
               aria-label="Reset map view"
-              className="flex h-9 w-9 items-center justify-center border-t border-[var(--border)] text-[var(--primary)] hover:bg-[var(--surface-variant)]"
+              className="flex h-11 w-11 items-center justify-center border-t border-[var(--border)] text-[var(--primary)] hover:bg-[var(--surface-variant)]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>

@@ -1,0 +1,4 @@
+distanceKm,paceSeconds,splitSeconds,expectedSeconds
+42.195,300,,12658
+42.195,300,4800 5025 4999,5025
+42.195,300,27000,27000

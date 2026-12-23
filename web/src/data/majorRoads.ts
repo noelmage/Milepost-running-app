@@ -94,42 +94,37 @@ function simplifyDouglasPeucker(
   return [pts[0], pts[end]];
 }
 
-async function queryEndpoint(endpoint: string, query: string): Promise<RoadPolyline[]> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 9000);
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: `data=${encodeURIComponent(query)}`,
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = (await res.json()) as {
-      elements?: Array<{
-        tags?: { highway?: string };
-        geometry?: Array<{ lat: number; lon: number }>;
-      }>;
-    };
-    const roads: RoadPolyline[] = [];
-    for (const el of json.elements ?? []) {
-      const tier = classifyTier(el.tags?.highway ?? '');
-      if (!tier || !el.geometry || el.geometry.length < 2) continue;
-      const rawPts: [number, number][] = el.geometry.map((g) => [g.lat, g.lon]);
-      const simplified = simplifyDouglasPeucker(rawPts, 0.00010);
-      if (simplified.length >= 2) {
-        roads.push({ tier, points: simplified });
-      }
-      if (roads.length >= 1800) break;
+async function queryEndpoint(endpoint: string, query: string, signal: AbortSignal): Promise<RoadPolyline[]> {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    body: `data=${encodeURIComponent(query)}`,
+    signal,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = (await res.json()) as {
+    elements?: Array<{
+      tags?: { highway?: string };
+      geometry?: Array<{ lat: number; lon: number }>;
+    }>;
+  };
+  const roads: RoadPolyline[] = [];
+  for (const el of json.elements ?? []) {
+    const tier = classifyTier(el.tags?.highway ?? '');
+    if (!tier || !el.geometry || el.geometry.length < 2) continue;
+    const rawPts: [number, number][] = el.geometry.map((g) => [g.lat, g.lon]);
+    const simplified = simplifyDouglasPeucker(rawPts, 0.00010);
+    if (simplified.length >= 2) {
+      roads.push({ tier, points: simplified });
     }
-    return roads;
-  } finally {
-    window.clearTimeout(timer);
+    if (roads.length >= 1800) break;
   }
+  return roads;
 }
 
 export async function loadMajorRoadsForRoute(
   routePoints: RoutePoint[],
+  signal?: AbortSignal,
 ): Promise<RoadPolyline[]> {
   const bounds = boundsKey(routePoints);
   if (!bounds) return [];
@@ -159,8 +154,13 @@ export async function loadMajorRoadsForRoute(
       : '^(motorway|trunk|primary|secondary)$';
   const query = `[out:json][timeout:10];(way["highway"~"${highwayRegex}"](${bbox}););out geom qt 1800;`;
 
+  if (signal?.aborted) return [];
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  const timer = window.setTimeout(abort, 9000);
   try {
-    const roads = await Promise.any(OVERPASS_ENDPOINTS.map((ep) => queryEndpoint(ep, query)));
+    const roads = await Promise.any(OVERPASS_ENDPOINTS.map(ep => queryEndpoint(ep, query, controller.signal)));
     memoryCache.set(bounds.key, roads);
     try {
       window.localStorage.setItem(
@@ -173,5 +173,9 @@ export async function loadMajorRoadsForRoute(
     return roads;
   } catch {
     return [];
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    abort(); // Cancel any slower mirror after the first response.
   }
 }

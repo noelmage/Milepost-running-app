@@ -377,6 +377,12 @@ export function mergeRaceSplits(shared: SplitCheckIn[], queued: SplitCheckIn[]):
   return combined.sort(compareSplits);
 }
 
+export function finishedSeconds(distanceKm: number, paceSeconds: number, splits: Pick<SplitCheckIn, 'elapsedSeconds'>[]): number {
+  return splits.length
+    ? splits.reduce((max, split) => Math.max(max, split.elapsedSeconds), 0)
+    : Math.trunc(distanceKm * paceSeconds);
+}
+
 function projectionEpochMillis(split: SplitCheckIn, plan: CheerPlan): number {
   return split.observedAtEpochMillis > 0
     ? split.observedAtEpochMillis

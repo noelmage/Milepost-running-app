@@ -1,9 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { AuthScreen } from './components/AuthScreen';
-import { CreatePlanScreen } from './components/CreatePlanScreen';
-import { PlansHubScreen } from './components/PlansHubScreen';
-import { RaceDayScreen } from './components/RaceDayScreen';
 import {
   PendingSplit,
   PendingSplitQueue,
@@ -20,7 +17,23 @@ import {
 import { MilepostFirebaseServices, initMilepostFirebase } from './firebase/client';
 import { MilepostRepository } from './firebase/repository';
 
-export const App: React.FC = () => {
+const PlansHubScreen = React.lazy(() =>
+  import('./components/PlansHubScreen').then(m => ({ default: m.PlansHubScreen })),
+);
+const CreatePlanScreen = React.lazy(() =>
+  import('./components/CreatePlanScreen').then(m => ({ default: m.CreatePlanScreen })),
+);
+const RaceDayScreen = React.lazy(() =>
+  import('./components/RaceDayScreen').then(m => ({ default: m.RaceDayScreen })),
+);
+
+export const App: React.FC = () => (
+  <React.Suspense fallback={<p role="status" className="safe-top p-6 text-center">Opening Milepost…</p>}>
+    <Milepost />
+  </React.Suspense>
+);
+
+const Milepost: React.FC = () => {
   const [services, setServices] = useState<MilepostFirebaseServices | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -32,6 +45,8 @@ export const App: React.FC = () => {
     captureJoinCodeFromUrl(),
   );
   const [plans, setPlans] = useState<CheerPlan[]>([]);
+  const [planRetry, setPlanRetry] = useState(0);
+  const [plansError, setPlansError] = useState(false);
   const [plansLoading, setPlansLoading] = useState(true);
   const [plansFromCache, setPlansFromCache] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
@@ -65,7 +80,20 @@ export const App: React.FC = () => {
 
   // Subscribe to PendingSplitQueue updates
   useEffect(() => {
-    return queueRef.current!.subscribe(setPendingSplits);
+    const queue = queueRef.current!;
+    const warnBeforeClose = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    const unsubscribe = queue.subscribe(items => {
+      setPendingSplits(items);
+      if (queue.storageFailed) window.addEventListener('beforeunload', warnBeforeClose);
+      else window.removeEventListener('beforeunload', warnBeforeClose);
+    });
+    return () => {
+      unsubscribe();
+      window.removeEventListener('beforeunload', warnBeforeClose);
+    };
   }, []);
 
   // Boot Firebase + Auth redirect handling
@@ -88,7 +116,8 @@ export const App: React.FC = () => {
           if (!active) return;
           setUser(nextUser);
           setAuthReady(true);
-          if (!nextUser) {
+          if (nextUser?.uid !== userRef.current?.uid) {
+            setPlansError(false);
             setSelectedPlanId(null);
             setCreatingPlan(false);
             setPlans([]);
@@ -117,6 +146,7 @@ export const App: React.FC = () => {
       setPlansLoading(false);
       return;
     }
+    setPlansError(false);
     setPlansLoading(true);
     return repo.subscribeMyPlans(
       user.uid,
@@ -126,10 +156,11 @@ export const App: React.FC = () => {
         setPlansLoading(false);
       },
       () => {
+        setPlansError(true);
         setPlansLoading(false);
       },
     );
-  }, [repo, user]);
+  }, [repo, user, planRetry]);
 
   // Foreground / reopen / online flush for PendingSplitQueue (iOS Safari compatible)
   const flushPendingSplits = useCallback(async () => {
@@ -176,7 +207,7 @@ export const App: React.FC = () => {
       note: string;
       observedAtEpochMillis: number;
     }) => {
-      if (!userRef.current) return;
+      if (!userRef.current) return false;
       queueRef.current!.add({
         id: createPendingSplitId(),
         userId: userRef.current.uid,
@@ -187,6 +218,7 @@ export const App: React.FC = () => {
         observedAtEpochMillis: args.observedAtEpochMillis,
       });
       void flushPendingSplits();
+      return !queueRef.current!.storageFailed;
     },
     [flushPendingSplits],
   );
@@ -220,6 +252,10 @@ export const App: React.FC = () => {
             Milepost Setup Needed
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">{bootError}</p>
+          <button type="button" onClick={() => window.location.reload()}
+            className="mt-4 min-h-11 rounded-xl bg-[var(--primary)] px-5 text-white">
+            Retry
+          </button>
         </div>
       </div>
     );
@@ -254,11 +290,16 @@ export const App: React.FC = () => {
   if (selectedPlanId) {
     return (
       <RaceDayScreen
+        key={JSON.stringify([user.uid, selectedPlanId])}
         user={user}
         planId={selectedPlanId}
         repo={repo}
         isOnline={isOnline}
         pendingSplits={pendingSplits}
+        storageFailed={queueRef.current.storageFailed}
+        onRetryStorage={() => {
+          if (queueRef.current!.retryStorage()) void flushPendingSplits();
+        }}
         onQueueSplit={handleQueueSplit}
         onRemovePendingSplit={handleRemovePendingSplit}
         onReconcileSplits={handleReconcileSplits}
@@ -287,6 +328,8 @@ export const App: React.FC = () => {
       user={user}
       plans={plans}
       loading={plansLoading}
+      loadFailed={plansError}
+      onRetry={() => setPlanRetry(value => value + 1)}
       fromCache={plansFromCache}
       isOnline={isOnline}
       initialJoinCode={pendingJoinCode}

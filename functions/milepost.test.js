@@ -7,6 +7,9 @@ function setup() {
   let id = 0;
   let now = 0;
   let failPurge = false;
+  let retry = false;
+  let profileCalls = 0;
+  const metrics = [];
   const guessingWarnings = [];
 
   function collection(path) {
@@ -66,6 +69,7 @@ function setup() {
     async runTransaction(callback) {
       const pending = new Map();
       const result = await callback({
+        getAll(...refs) { return Promise.all(refs.map(ref => this.get(ref))); },
         get: async (ref) => ({
           exists: documents.has(ref.path),
           data: () => documents.get(ref.path),
@@ -82,6 +86,10 @@ function setup() {
           pending.set(ref.path, { ...documents.get(ref.path), ...data });
         },
       });
+      if (retry) {
+        retry = false;
+        return db.runTransaction(callback);
+      }
       for (const [path, data] of pending) {
         if (data === undefined) documents.delete(path);
         else documents.set(path, data);
@@ -101,14 +109,19 @@ function setup() {
     serverTimestamp: () => now,
     HttpsError: TestError,
     logCleanupFailure: () => {},
+    logPerformance: summary => metrics.push(summary),
     logCrewCodeGuessing: (summary) => guessingWarnings.push(summary),
-    getUser: async (uid) => ({
-      displayName: "Editable Firebase display name",
-      providerData: [{ providerId: "google.com", displayName: `Google name for ${uid}` }],
-    }),
+    getUser: async (uid) => {
+      profileCalls++;
+      return {
+        displayName: "Editable Firebase display name",
+        providerData: [{ providerId: "google.com", displayName: `Google name for ${uid}` }],
+      };
+    },
   });
   return {
-    documents, handlers, guessingWarnings,
+    documents, handlers, guessingWarnings, metrics,
+    retryNext: () => { retry = true; }, profileCalls: () => profileCalls,
     advance: (ms) => { now += ms; }, failNextPurge: () => { failPurge = true; },
   };
 }
@@ -290,7 +303,7 @@ test("organizer deletion immediately retires the plan and retries incomplete cle
   await handlers.deleteCheerPlan(call("organizer", { planId: "plan-one" }));
   assert.equal(documents.has(path), false);
   assert.equal(documents.has("shareCodes/RACE26"), false);
-  assert.deepEqual(documents.get("retiredPlanIds/plan-one"), { pending: true });
+  assert.deepEqual(documents.get("retiredPlanIds/plan-one"), { pending: true, pendingSince: 0 });
   assert.equal(documents.has(`${path}/crew/record`), true);
 
   await handlers.cleanUpPlans();
@@ -400,4 +413,42 @@ test("monitoring warns only when many recent unknown-code failures span several 
   advance(10 * 60 * 1000);
   await handlers.monitorCrewCodeGuessing();
   assert.equal(guessingWarnings.length, 1);
+});
+
+test("split retries reuse one profile and report aggregate timings only", async () => {
+  const { documents, handlers, metrics, retryNext, profileCalls } = setup();
+  documents.set("cheerPlans/demo", { memberUids: ["crew"], raceStatus: "LIVE" });
+  const request = call("crew", { planId: "demo", splitId: "split", distanceKm: 5, elapsedSeconds: 1234, note: "private" });
+  retryNext();
+  await handlers.logSplitCheckIn(request);
+  await handlers.logSplitCheckIn(request);
+  assert.equal(profileCalls(), 1);
+  assert.deepEqual(metrics.map(m => [m.attempts, m.outcome]), [[2, "created"], [1, "replay"]]);
+  assert.deepEqual(Object.keys(metrics[0]).sort(), ["attempts", "durationMs", "operation", "outcome"]);
+  assert.ok(metrics.every(m => m.durationMs >= 0));
+});
+
+test("a crew join retried by Firestore reuses the profile", async () => {
+  const { documents, handlers, retryNext, profileCalls } = setup();
+  documents.set("cheerPlans/demo", { memberUids: ["owner"], ownerId: "owner", shareCode: "ABC123" });
+  documents.set("shareCodes/ABC123", { planId: "demo", ownerId: "owner" });
+  retryNext();
+  await handlers.joinCheerPlan(call("crew", { code: "ABC123" }));
+  assert.equal(profileCalls(), 1);
+});
+
+test("cleanup spans pages and retries failures without deleting a reassigned code", async () => {
+  const { documents, handlers, advance, metrics, failNextPurge } = setup();
+  for (let n = 0; n < 53; n++) {
+    documents.set("retiredPlanIds/p" + n, { pending: true, pendingSince: 100 });
+    documents.set("cheerPlans/p" + n + "/splits/test", {});
+  }
+  documents.set("shareCodes/ABC123", { planId: "current" });
+  advance(1000);
+  failNextPurge();
+  await assert.rejects(handlers.cleanUpPlans(), /still pending/);
+  await handlers.cleanUpPlans();
+  assert.deepEqual(metrics.map(m => [m.completed, m.failed, m.oldestPendingMs]), [[52, 1, 900], [1, 0, 900]]);
+  assert.equal(documents.get("shareCodes/ABC123").planId, "current");
+  assert.equal([...documents.keys()].filter(k => k.startsWith("cheerPlans/")).length, 0);
 });

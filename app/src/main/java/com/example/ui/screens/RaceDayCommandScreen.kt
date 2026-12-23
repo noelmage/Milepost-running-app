@@ -76,6 +76,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -147,9 +148,9 @@ fun RaceDayCommandScreen(
     val uiScope = androidx.compose.runtime.rememberCoroutineScope()
     var activeTab by remember { mutableIntStateOf(0) }
 
-    var showSplitSheet by remember { mutableStateOf(false) }
-    var splitSheetDefaultKm by remember { mutableStateOf<Double?>(null) }
-    var splitSheetDefaultElapsedSeconds by remember { mutableStateOf<Int?>(null) }
+    var showSplitSheet by rememberSaveable { mutableStateOf(false) }
+    var splitSheetDefaultKm by rememberSaveable { mutableStateOf<Double?>(null) }
+    var splitSheetDefaultElapsedSeconds by rememberSaveable { mutableStateOf<Int?>(null) }
     var showReoptimizeSheet by remember { mutableStateOf(false) }
     var showAddSpotSheet by remember { mutableStateOf(false) }
     var addStopInitialTab by remember { mutableIntStateOf(0) }

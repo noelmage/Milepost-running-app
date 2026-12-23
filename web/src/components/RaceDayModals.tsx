@@ -1,3 +1,4 @@
+import { Dialog } from './Dialog';
 import React, { useState } from 'react';
 import { Check, CheckCircle2, Copy, Route, Share2, Sparkles, Upload, X } from 'lucide-react';
 import {
@@ -32,12 +33,7 @@ interface ModalShellProps {
 }
 
 const ModalShell: React.FC<ModalShellProps> = ({ title, subtitle, onClose, children }) => (
-  <div
-    className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center sm:p-4"
-    role="dialog"
-    aria-modal="true"
-    aria-label={title}
-  >
+  <Dialog label={title} onDismiss={onClose}>
     <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl sm:p-6">
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -55,7 +51,7 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, subtitle, onClose, child
       </div>
       <div className="mt-4">{children}</div>
     </div>
-  </div>
+  </Dialog>
 );
 
 /* ── Log Split Modal ── */
@@ -102,8 +98,8 @@ export const LogSplitModal: React.FC<LogSplitModalProps> = ({
     const m = Math.max(0, Math.min(59, parseInt(minutes || '0', 10) || 0));
     const s = Math.max(0, Math.min(59, parseInt(seconds || '0', 10) || 0));
     const elapsedSeconds = h * 3600 + m * 60 + s;
-    if (elapsedSeconds <= 0) {
-      setError('Elapsed time must be greater than 0:00:00.');
+    if (elapsedSeconds <= 0 || elapsedSeconds > 43200) {
+      setError('Enter an elapsed time from 0:00:01 to 12:00:00.');
       return;
     }
     onSubmit({ distanceKm, elapsedSeconds, note: note.trim() });
@@ -123,6 +119,8 @@ export const LogSplitModal: React.FC<LogSplitModalProps> = ({
           </label>
           <input
             type="number"
+            aria-label="Course distance"
+            data-initial-focus
             step="0.1"
             min="0.1"
             value={distInput}

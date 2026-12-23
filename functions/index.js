@@ -15,6 +15,7 @@ const handlers = createMilepostHandlers({
   getUser: (uid) => getAuth().getUser(uid),
   serverTimestamp: () => FieldValue.serverTimestamp(),
   HttpsError,
+  logPerformance: (metrics) => logger.info("Milepost timing", metrics),
   logCrewCodeGuessing: (summary) => logger.warn("Possible distributed crew code guessing", summary),
   logCleanupFailure: (error) => logger.error("Milepost plan cleanup will retry", {
     code: Number.isInteger(error?.code) ? error.code : "UNKNOWN",

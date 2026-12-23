@@ -30,6 +30,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.domain.RaceTiming
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,14 +62,23 @@ fun LogSplitSheet(
     onSubmit: (distanceKm: Double, elapsedSeconds: Int, note: String) -> Unit
 ) {
     val maxKm = plan.totalDistanceKm.coerceAtLeast(1.0)
-    var distanceKm by remember { mutableDoubleStateOf(defaultDistanceKm.coerceIn(1.0, maxKm)) }
-    var elapsedMinutes by remember {
-        mutableIntStateOf(
-            if (defaultElapsedSeconds > 60) (defaultElapsedSeconds / 60).coerceIn(5, 480)
-            else ((distanceKm * plan.targetPaceSecPerKm) / 60.0).roundToInt().coerceIn(5, 480)
-        )
+    var distanceKm by rememberSaveable { mutableDoubleStateOf(defaultDistanceKm.coerceIn(1.0, maxKm)) }
+    val initialSeconds = rememberSaveable {
+        RaceTiming.initialSeconds(defaultElapsedSeconds, distanceKm, plan.targetPaceSecPerKm)
     }
-    var note by remember { mutableStateOf("") }
+    var timeText by rememberSaveable { mutableStateOf(RaceFormatters.formatDurationHms(initialSeconds)) }
+    var timeEdited by rememberSaveable { mutableStateOf(false) }
+    val elapsedSeconds = RaceTiming.parseSeconds(timeText)
+    var note by rememberSaveable { mutableStateOf("") }
+
+    fun changeDistance(km: Double) {
+        distanceKm = km
+        if (defaultElapsedSeconds <= 0 && !timeEdited) {
+            timeText = RaceFormatters.formatDurationHms(
+                RaceTiming.initialSeconds(0, km, plan.targetPaceSecPerKm)
+            )
+        }
+    }
 
     val quickMarkers = remember(plan.useMiles, maxKm) {
         if (plan.useMiles) {
@@ -111,12 +122,7 @@ fun LogSplitSheet(
                 quickMarkers.forEach { kmMark ->
                     FilterChip(
                         selected = kotlin.math.abs(distanceKm - kmMark) < 0.4,
-                        onClick = {
-                            distanceKm = kmMark
-                            if (defaultElapsedSeconds <= 60) {
-                                elapsedMinutes = ((kmMark * plan.targetPaceSecPerKm) / 60.0).roundToInt().coerceIn(5, 480)
-                            }
-                        },
+                        onClick = { changeDistance(kmMark) },
                         label = { Text(RaceFormatters.formatDistance(kmMark, plan.useMiles)) }
                     )
                 }
@@ -133,31 +139,41 @@ fun LogSplitSheet(
                 }
                 Slider(
                     value = distanceKm.toFloat(),
-                    onValueChange = { distanceKm = it.toDouble() },
+                    onValueChange = { changeDistance(it.toDouble()) },
                     valueRange = 1f..maxKm.toFloat()
                 )
             }
 
             Column {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Elapsed Race Time", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = timeText,
+                    onValueChange = {
+                        timeEdited = true
+                        timeText = it.take(8)
+                    },
+                    label = { Text("Elapsed race time (h:mm:ss)") },
+                    isError = elapsedSeconds == null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("split_elapsed_input")
+                )
+                Slider(
+                    value = (elapsedSeconds ?: initialSeconds).toFloat(),
+                    onValueChange = {
+                        timeEdited = true
+                        timeText = RaceFormatters.formatDurationHms(it.roundToInt())
+                    },
+                    valueRange = 1f..RaceTiming.MAX_SECONDS.toFloat()
+                )
+                if (elapsedSeconds == null) {
+                    Text("Enter a time from 0:00:01 to 12:00:00.", color = MaterialTheme.colorScheme.error)
+                } else {
+                    val pace = (elapsedSeconds / distanceKm.coerceAtLeast(0.5)).roundToInt()
                     Text(
-                        text = RaceFormatters.formatDurationHms(elapsedMinutes * 60),
-                        style = MilepostTextStyles.TelemetryMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        text = "Observed pace so far: ${RaceFormatters.formatPace(pace, plan.useMiles)}",
+                        style = MilepostTextStyles.TelemetrySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Slider(
-                    value = elapsedMinutes.toFloat(),
-                    onValueChange = { elapsedMinutes = it.roundToInt() },
-                    valueRange = 5f..420f
-                )
-                val impliedPace = ((elapsedMinutes * 60.0) / distanceKm.coerceAtLeast(0.5)).roundToInt()
-                Text(
-                    text = "Observed pace so far: ${RaceFormatters.formatPace(impliedPace, plan.useMiles)}",
-                    style = MilepostTextStyles.TelemetrySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
             OutlinedTextField(
@@ -172,7 +188,8 @@ fun LogSplitSheet(
             )
 
             Button(
-                onClick = { onSubmit(distanceKm, elapsedMinutes * 60, note) },
+                enabled = elapsedSeconds != null,
+                onClick = { elapsedSeconds?.let { onSubmit(distanceKm, it, note) } },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()

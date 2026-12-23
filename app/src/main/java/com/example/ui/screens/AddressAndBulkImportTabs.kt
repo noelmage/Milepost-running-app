@@ -957,7 +957,7 @@ private fun BulkPreviewRowCard(
                             onClick = onMoveUp,
                             enabled = index > 0,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .testTag("bulk_move_up_$index")
                         ) {
                             Icon(
@@ -970,7 +970,7 @@ private fun BulkPreviewRowCard(
                             onClick = onMoveDown,
                             enabled = index < totalCount - 1,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .testTag("bulk_move_down_$index")
                         ) {
                             Icon(

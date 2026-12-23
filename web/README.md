@@ -5,12 +5,15 @@ Companion web application for **Milepost**, hosted on **Firebase Hosting** (`htt
 ## 1. Local Development & Tests
 
 ```bash
-npm --prefix web install
+npm --prefix web ci
+npm --prefix web run lint
 npm --prefix web test     # Runs shared ETA parity suite + offline pending-split queue tests
 npm --prefix web run build
+# Install Chromium once from web/ with npx playwright install chromium.
+npm --prefix web run test:browser
 ```
 
-For local dev against Firebase (`npm --prefix web run dev`), copy `web/.env.example` to `web/.env.local` and fill in your Firebase Web App config from Firebase Console → Project Settings → Your apps (Web app). When deployed to Firebase Hosting, the app fetches `/__/firebase/init.json` automatically—no build-time keys required.
+For local dev against Firebase (`npm --prefix web run dev`), copy `web/.env.example` to `web/.env.local` and fill in your Firebase Web App config from Firebase Console → Project Settings → Your apps (Web app). Firebase Hosting provides public web options through `/__/firebase/init.json`. After successful initialization, the app stores those options for offline startup. The expected project defaults to the project in this repository. Set `VITE_FIREBASE_PROJECT_ID` when building for another project. Visit each new origin online before relying on its cache.
 
 ## 2. Deploy to Firebase Hosting
 
@@ -53,4 +56,6 @@ Both must pass before shipping.
 1. Open the same test plan on both **Android** and **iPhone/Desktop Web**.
 2. Confirm every viewing spot ETA, projected pace, and feasibility badge matches **before** any split is logged.
 3. Log a confirmed split on one device; confirm the updated pace, downstream spot ETAs, and feasibility badges match identically on both devices.
-4. Test Airplane Mode on iPhone: tap **Just Passed**, confirm immediate local ETA update and honest *"reopen Milepost when back online to sync"* banner, disable Airplane Mode, reopen the PWA, and confirm the split syncs to Android.
+4. Enter 1:23:45 and 7:30:00 in the manual split dialog. Confirm identical seconds on both devices. Rotate the Android phone while editing and check the draft.
+5. Open a plan on iPhone, enable Airplane Mode, close and relaunch the PWA, then tap **Just Passed**. Confirm local ETA feedback and a pending split. Record tap-to-feedback time. Disable Airplane Mode, reopen and record the delay until one copy appears on Android.
+6. In a test browser, deny storage writes. Confirm **Retry storage** appears without a saved confirmation. Restore storage, retry, reload and verify one confirmed observation after reconnecting. If recovery fails, keep the tab open and check connectivity before trying again.

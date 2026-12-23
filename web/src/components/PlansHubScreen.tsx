@@ -1,3 +1,4 @@
+import { Dialog } from './Dialog';
 import React, { useEffect, useState } from 'react';
 import {
   Calendar,
@@ -20,6 +21,8 @@ interface PlansHubScreenProps {
   user: User;
   plans: CheerPlan[];
   loading: boolean;
+  loadFailed: boolean;
+  onRetry: () => void;
   fromCache: boolean;
   isOnline: boolean;
   initialJoinCode: string | null;
@@ -35,6 +38,8 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
   user,
   plans,
   loading,
+  loadFailed,
+  onRetry,
   fromCache,
   isOnline,
   initialJoinCode,
@@ -158,6 +163,13 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
           </div>
         ) : null}
 
+        {loadFailed && (
+          <div role="alert" className="rounded-2xl bg-[var(--destructive-container)] px-4 py-3 text-sm text-[var(--on-destructive-container)]">
+            {plans.length ? 'Updates paused. These plans may be out of date.' : 'Could not load your plans.'}
+            <button type="button" className="ml-3 min-h-11 underline" onClick={onRetry}>Retry</button>
+          </div>
+        )}
+
         {hubError ? (
           <div className="rounded-2xl border border-[var(--destructive)]/30 bg-[var(--destructive-container)] px-4 py-3 text-sm text-[var(--on-destructive-container)]">
             {hubError}
@@ -171,12 +183,12 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
               Race-Day Almanac
             </h2>
           </div>
-          {fromCache && isOnline ? (
+          {!loadFailed && fromCache && isOnline ? (
             <span className="text-xs text-[var(--subtle)]">Syncing latest updates…</span>
           ) : null}
         </div>
 
-        {loading ? (
+        {loadFailed && !plans.length ? null : loading && !plans.length ? (
           <div className="grid gap-4 sm:grid-cols-2">
             {[0, 1].map((n) => (
               <div
@@ -312,12 +324,12 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
 
       {/* Join Crew Code Modal */}
       {joinOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Join Crew Plan"
-        >
+        <Dialog label="Join Crew Plan" onDismiss={() => {
+          if (!joinBusy) {
+            setJoinOpen(false);
+            onClearInitialJoinCode();
+          }
+        }}>
           <div className="w-full max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-xl font-bold text-[var(--foreground)]">
@@ -344,7 +356,8 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
                 value={codeInput}
                 onChange={(e) => setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
                 placeholder="e.g. K7M9P2"
-                autoFocus
+                data-initial-focus
+                aria-label="Crew code"
                 autoCapitalize="characters"
                 spellCheck={false}
                 maxLength={6}
@@ -376,16 +389,13 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       ) : null}
 
       {/* Confirm Delete / Leave Modal */}
       {confirmPlan ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-        >
+        <Dialog label={confirmPlan.ownerId === user.uid ? 'Delete plan' : 'Leave crew'}
+          onDismiss={() => { if (!actionBusy) setConfirmPlan(null); }}>
           <div className="w-full max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
             <h2 className="font-display text-xl font-bold text-[var(--foreground)]">
               {confirmPlan.ownerId === user.uid ? 'Delete this cheer plan?' : 'Leave this crew?'}
@@ -418,7 +428,7 @@ export const PlansHubScreen: React.FC<PlansHubScreenProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       ) : null}
     </div>
   );

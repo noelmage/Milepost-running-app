@@ -15,6 +15,21 @@ import java.util.Date
 @Config(sdk = [36])
 class EtaParityTest {
 
+    @Test
+    fun riverfrontRouteAndSuggestionOrderMatchWeb() {
+        val file = listOf(File("../shared/riverfront.gpx"), File("shared/riverfront.gpx")).first { it.exists() }
+        val route = file.inputStream().use { GpxRouteParser.parse(it).getOrThrow() }
+        assertEquals("Riverfront 10K", route.name)
+        assertTrue(route.totalDistanceKm in 9.5..10.5)
+        assertEquals(5, route.routePoints.size)
+        val candidates = SuggestedSpotRanker.generateRouteCandidates(route.routePoints, route.totalDistanceKm, false)
+        val existing = candidates.first().let { ViewingSpot(id = "s", name = it.name, distanceKm = it.distanceKm) }
+        val ranking = SuggestedSpotRanker.rankSuggestions(
+            candidates, listOf(existing), setOf("s"), 1_800_000_000_000L, 300, TravelMode.WALK, TrafficLevel.LIGHT, 10
+        )
+        assertEquals(listOf(1, 2, 3, 4, 0), ranking.map { candidates.indexOf(it.candidate) })
+    }
+
     private fun loadFixtureRoot(): JSONObject {
         val candidates = listOf(
             File("../shared/eta-parity-fixtures.json"),

@@ -74,6 +74,7 @@ import {
 import { countStalePins, snapPointToRoute } from '../domain/addressImport';
 import {
   computeSchedule,
+  finishedSeconds,
   computeTelemetry,
   interpolatePointAtKm,
   mergeOptimizedCheerStops,
@@ -104,13 +105,15 @@ interface RaceDayScreenProps {
   repo: MilepostRepository;
   isOnline: boolean;
   pendingSplits: PendingSplit[];
+  storageFailed: boolean;
+  onRetryStorage: () => void;
   onQueueSplit: (args: {
     planId: string;
     distanceKm: number;
     elapsedSeconds: number;
     note: string;
     observedAtEpochMillis: number;
-  }) => void;
+  }) => boolean;
   onRemovePendingSplit: (splitId: string) => void;
   onReconcileSplits: (planId: string, confirmedIds: Set<string>) => void;
   onSyncNow: () => Promise<void>;
@@ -123,6 +126,8 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   repo,
   isOnline,
   pendingSplits,
+  storageFailed,
+  onRetryStorage,
   onQueueSplit,
   onRemovePendingSplit,
   onReconcileSplits,
@@ -130,10 +135,12 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   onBack,
 }) => {
   const [plan, setPlan] = useState<CheerPlan | null>(null);
+  const [cacheMiss, setCacheMiss] = useState(false);
   const [planMissing, setPlanMissing] = useState(false);
   const [spots, setSpots] = useState<ViewingSpot[]>([]);
   const [serverSplits, setServerSplits] = useState<SplitCheckIn[]>([]);
   const [crew, setCrew] = useState<CrewMember[]>([]);
+  const [retry, setRetry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
 
@@ -163,31 +170,32 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
     () => new Set(myMember?.skippedSpotIds ?? []),
     [myMember],
   );
-  const [myStatusDraft, setMyStatusDraft] = useState<CrewStatus>('PLANNING');
-  const [mySpotDraft, setMySpotDraft] = useState('');
-  const [myNoteDraft, setMyNoteDraft] = useState('');
+  // Untouched fields follow live snapshots. Only local edits override them.
+  const [draft, setDraft] = useState<Partial<Pick<CrewMember, 'status' | 'assignedSpotId' | 'statusNote'>>>({});
+  const myStatusDraft = draft.status ?? myMember?.status ?? 'PLANNING';
+  const mySpotDraft = draft.assignedSpotId ?? myMember?.assignedSpotId ?? '';
+  const myNoteDraft = draft.statusNote ?? myMember?.statusNote ?? '';
   const [savingStatus, setSavingStatus] = useState(false);
-
-  useEffect(() => {
-    if (myMember) {
-      setMyStatusDraft(myMember.status);
-      setMySpotDraft(myMember.assignedSpotId);
-      setMyNoteDraft(myMember.statusNote);
-    }
-  }, [myMember]);
 
   // Firestore real-time subscriptions
   useEffect(() => {
     setPlanMissing(false);
+    setCacheMiss(false);
     setLoadError(null);
     const unsubs = [
       repo.subscribePlan(
         planId,
-        (nextPlan) => {
+        (nextPlan, fromCache) => {
           if (!nextPlan) {
+            if (fromCache) {
+              setCacheMiss(true);
+              return;
+            }
             setPlanMissing(true);
             setPlan(null);
           } else {
+            setPlanMissing(false);
+            setCacheMiss(false);
             setPlan(nextPlan);
           }
         },
@@ -205,13 +213,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       repo.subscribeCrew(planId, setCrew, (err) => setLoadError(err.message)),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [onReconcileSplits, planId, repo]);
-
-  // Live 1-second race clock ticker
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMillis(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
+  }, [onReconcileSplits, planId, repo, retry]);
 
   const planPendingSplits = useMemo(
     () => pendingSplits.filter((p) => p.planId === planId && p.userId === user.uid),
@@ -237,17 +239,38 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
 
   const routePoints = useMemo(() => (plan ? resolvePlanRoutePoints(plan) : []), [plan]);
 
+  const provisionalStart = useMemo(() => {
+    if (plan?.raceStatus !== 'PLANNED') return null;
+    const first = planPendingSplits.filter(s => s.state !== 'REJECTED')
+      .sort((a, b) => a.observedAtEpochMillis - b.observedAtEpochMillis)[0];
+    return first ? Math.max(1, first.observedAtEpochMillis - first.elapsedSeconds * 1000) : null;
+  }, [plan?.raceStatus, planPendingSplits]);
+
+  const projectionPlan = useMemo(() => plan && provisionalStart !== null
+    ? { ...plan, waveStartEpochMillis: provisionalStart } : plan, [plan, provisionalStart]);
+
+  useEffect(() => {
+    if (previewActive || (plan?.raceStatus !== 'LIVE' && provisionalStart === null)) return;
+    const tick = () => setNowMillis(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [plan?.raceStatus, previewActive, provisionalStart]);
+
   const effectiveElapsedSeconds = useMemo(() => {
     if (!plan) return 0;
     if (previewActive) return previewSeconds;
-    if (plan.raceStatus === 'PLANNED') return 0;
-    return Math.max(0, Math.trunc((nowMillis - plan.waveStartEpochMillis) / 1000));
-  }, [nowMillis, plan, previewActive, previewSeconds]);
+    if (plan.raceStatus === 'FINISHED') {
+      return finishedSeconds(plan.totalDistanceKm, plan.targetPaceSecPerKm, mergedSplits);
+    }
+    if (plan.raceStatus === 'PLANNED' && provisionalStart === null) return 0;
+    return Math.max(0, Math.trunc((nowMillis - (provisionalStart ?? plan.waveStartEpochMillis)) / 1000));
+  }, [nowMillis, plan, previewActive, previewSeconds, mergedSplits, provisionalStart]);
 
   const schedule = useMemo(() => {
-    if (!plan) return [];
-    return computeSchedule(plan, spots, mergedSplits, effectiveElapsedSeconds, mySkippedIds, crew);
-  }, [crew, effectiveElapsedSeconds, mergedSplits, mySkippedIds, plan, spots]);
+    if (!projectionPlan) return [];
+    return computeSchedule(projectionPlan, spots, mergedSplits, effectiveElapsedSeconds, mySkippedIds, crew);
+  }, [crew, effectiveElapsedSeconds, mergedSplits, mySkippedIds, projectionPlan, spots]);
 
   useEffect(() => {
     if (!plan || plan.raceStatus === 'FINISHED' || schedule.length < 2) {
@@ -256,37 +279,36 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   }, [plan, schedule.length]);
 
   const telemetry = useMemo(() => {
-    if (!plan) return null;
+    if (!projectionPlan) return null;
     return computeTelemetry(
-      plan,
+      projectionPlan,
       schedule,
       mergedSplits,
       routePoints,
       effectiveElapsedSeconds,
       previewActive,
     );
-  }, [effectiveElapsedSeconds, mergedSplits, plan, previewActive, routePoints, schedule]);
+  }, [effectiveElapsedSeconds, mergedSplits, projectionPlan, previewActive, routePoints, schedule]);
 
+  const candidates = useMemo(() => plan
+    ? courseCandidatesForPlan(plan.presetCourseId, routePoints, plan.totalDistanceKm, plan.useMiles)
+    : [], [plan, routePoints]);
+  const projectedPace = telemetry?.projectedPaceSecPerKm;
+  const latestSplit = telemetry?.latestSplit ?? null;
   const suggestedSpots = useMemo(() => {
-    if (!plan || !telemetry) return [];
-    const candidates = courseCandidatesForPlan(
-      plan.presetCourseId,
-      routePoints,
-      plan.totalDistanceKm,
-      plan.useMiles,
-    );
+    if (!projectionPlan || projectedPace === undefined) return [];
     return rankSuggestions({
       candidates,
       existingSpots: spots,
       skippedSpotIds: mySkippedIds,
-      waveStartEpochMillis: plan.waveStartEpochMillis,
-      projectedPaceSecPerKm: telemetry.projectedPaceSecPerKm,
-      travelMode: plan.travelMode,
-      trafficLevel: plan.trafficLevel,
-      arrivalBufferMinutes: plan.arrivalBufferMinutes,
-      latestSplit: telemetry.latestSplit,
+      waveStartEpochMillis: projectionPlan.waveStartEpochMillis,
+      projectedPaceSecPerKm: projectedPace,
+      travelMode: projectionPlan.travelMode,
+      trafficLevel: projectionPlan.trafficLevel,
+      arrivalBufferMinutes: projectionPlan.arrivalBufferMinutes,
+      latestSplit,
     });
-  }, [mySkippedIds, plan, routePoints, spots, telemetry]);
+  }, [mySkippedIds, projectionPlan, candidates, spots, projectedPace, latestSplit]);
 
   const isOrganizer = plan?.ownerId === user.uid;
   const presetCourse = useMemo(
@@ -300,6 +322,16 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       setBannerMsg((prev) => (prev === msg ? null : prev));
     }, 3600);
   };
+
+  const hasSyncableStops = useMemo(
+    () => schedule.some((item) => !item.isBreakStop),
+    [schedule],
+  );
+
+  const stalePinCount = useMemo(
+    () => countStalePins(spots, routePoints),
+    [spots, routePoints],
+  );
 
   if (planMissing) {
     return (
@@ -319,6 +351,22 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           Back to Plans
         </button>
       </div>
+    );
+  }
+
+  const retryButton = (
+    <button type="button" className="ml-3 min-h-11 underline" onClick={() => setRetry(n => n + 1)}>
+      Retry
+    </button>
+  );
+  if (!plan && (loadError || (cacheMiss && !isOnline))) {
+    return (
+      <main className="mx-auto max-w-md p-6 text-center">
+        <h2 className="font-display text-xl">Could not load this plan</h2>
+        <p role="alert">{loadError || 'This plan is not cached. Reconnect and retry.'}</p>
+        <button type="button" onClick={onBack} className="min-h-11 underline">Back to Plans</button>
+        {retryButton}
+      </main>
     );
   }
 
@@ -369,16 +417,17 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   const handleJustPassedSpot = (item: ComputedSpotSchedule) => {
     const observedAt = Date.now();
     const elapsed =
-      plan.raceStatus === 'PLANNED'
-        ? Math.max(60, Math.round(item.spot.distanceKm * telemetry.projectedPaceSecPerKm))
-        : Math.max(60, Math.trunc((observedAt - plan.waveStartEpochMillis) / 1000));
-    onQueueSplit({
+      plan.raceStatus === 'PLANNED' && provisionalStart === null
+        ? Math.max(1, Math.round(item.spot.distanceKm * telemetry.projectedPaceSecPerKm))
+        : Math.max(1, Math.trunc((observedAt - (provisionalStart ?? plan.waveStartEpochMillis)) / 1000));
+    const persisted = onQueueSplit({
       planId: plan.id,
       distanceKm: item.spot.distanceKm,
       elapsedSeconds: elapsed,
       note: `Passed ${item.spot.name}`,
       observedAtEpochMillis: observedAt,
     });
+    if (!persisted) return;
     showToast(
       isOnline
         ? `Logged split at ${item.spot.name} — ETAs updated!`
@@ -444,6 +493,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         statusNote: myNoteDraft,
         isOrganizer,
       });
+      setDraft(current => current === draft ? {} : current);
       showToast('Crew status updated.');
     } catch (err) {
       showToast((err as Error)?.message || 'Could not update crew status.');
@@ -554,16 +604,6 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       setReorderingBusy(false);
     }
   };
-
-  const hasSyncableStops = useMemo(
-    () => schedule.some((item) => !item.isBreakStop),
-    [schedule],
-  );
-
-  const stalePinCount = useMemo(
-    () => countStalePins(spots, routePoints),
-    [spots, routePoints],
-  );
 
   const handleRefreshAddressPins = async () => {
     if (reorderingBusy || plan.raceStatus === 'FINISHED') return;
@@ -735,8 +775,9 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       <div className="mt-4 flex flex-wrap gap-2">
         <button
           type="button"
+          disabled={plan.raceStatus === 'FINISHED'}
           onClick={() => setLogSplitOpen(true)}
-          className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--primary-dark)] sm:text-sm"
+          className="disabled:opacity-50 inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--primary-dark)] sm:text-sm"
         >
           <Timer className="h-4 w-4" />
           Log Split
@@ -1645,7 +1686,8 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
                               e.stopPropagation();
                               handleJustPassedSpot(item);
                             }}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--primary)]/40 bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)] hover:opacity-90"
+                            disabled={plan.raceStatus === 'FINISHED'}
+                            className="disabled:opacity-50 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--primary)]/40 bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)] hover:opacity-90"
                           >
                             <Clock className="h-3.5 w-3.5" />
                             Just Passed
@@ -1735,7 +1777,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             <button
               key={st}
               type="button"
-              onClick={() => setMyStatusDraft(st)}
+              onClick={() => setDraft({ ...draft, status: st })}
               className={`min-h-[36px] rounded-xl border px-3 text-xs font-semibold transition ${
                 myStatusDraft === st
                   ? 'border-[var(--primary)] bg-[var(--primary-container)] text-[var(--on-primary-container)]'
@@ -1750,7 +1792,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
           <select
             value={mySpotDraft}
-            onChange={(e) => setMySpotDraft(e.target.value)}
+            onChange={(e) => setDraft({ ...draft, assignedSpotId: e.target.value })}
             aria-label="Assigned viewing spot"
             className="min-h-[42px] rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-medium text-[var(--foreground)]"
           >
@@ -1766,7 +1808,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             type="text"
             value={myNoteDraft}
             maxLength={140}
-            onChange={(e) => setMyNoteDraft(e.target.value)}
+            onChange={(e) => setDraft({ ...draft, statusNote: e.target.value })}
             placeholder="Quick crew note (e.g. holding cowbells on east curb)"
             className="min-h-[42px] rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 text-xs text-[var(--foreground)]"
           />
@@ -1779,6 +1821,12 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         >
           {savingStatus ? 'Updating…' : 'Broadcast My Status'}
         </button>
+        {Object.keys(draft).length > 0 && (
+          <button type="button" disabled={savingStatus} className="ml-3 min-h-11 text-sm underline"
+            onClick={() => setDraft({})}>
+            Discard edits
+          </button>
+        )}
       </form>
 
       {/* Crew Roster & Organizer Code Controls */}
@@ -1866,8 +1914,9 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           </h3>
           <button
             type="button"
+            disabled={plan.raceStatus === 'FINISHED'}
             onClick={() => setLogSplitOpen(true)}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)]"
+            className="disabled:opacity-50 inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[var(--primary-container)] px-3 text-xs font-semibold text-[var(--on-primary-container)]"
           >
             <Plus className="h-3.5 w-3.5" />
             Log Split
@@ -1980,17 +2029,25 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       {/* Main Content */}
       <main className="mx-auto w-full max-w-6xl flex-1 space-y-4 px-3 py-4 sm:px-6">
         {/* Offline & Honest Pending Sync Banners */}
+        {storageFailed && (
+          <div role="alert" className="rounded-2xl bg-[var(--destructive-container)] p-4 text-sm text-[var(--on-destructive-container)]">
+            Device storage unavailable. Unsynced splits may be lost if you close Milepost.
+            Keep this tab open until storage recovers or your crew confirms the splits.
+            <button type="button" onClick={onRetryStorage} className="ml-2 min-h-11 underline">
+              Retry storage
+            </button>
+          </div>
+        )}
         {!isOnline ? (
           <div className="flex items-center gap-2.5 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-container)] px-4 py-2.5 text-xs font-medium text-[var(--on-accent-container)]">
             <CloudOff className="h-4 w-4 shrink-0" />
             <span>
-              Offline — cached itinerary active. Any splits you log are saved on this device and
-              update your local ETAs right away.
+              Offline. New splits update local ETAs immediately. Reconnect to share them with your crew.
             </span>
           </div>
         ) : null}
 
-        {waitingSplits.length > 0 ? (
+        {waitingSplits.length > 0 && !storageFailed ? (
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--primary)]/35 bg-[var(--primary-container)] px-4 py-2.5 text-xs text-[var(--on-primary-container)]">
             <div className="flex items-center gap-2">
               <RefreshCw className={`h-4 w-4 shrink-0 ${syncingNow ? 'animate-spin' : ''}`} />
@@ -2033,7 +2090,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
 
         {loadError ? (
           <div className="rounded-2xl border border-[var(--destructive)]/30 bg-[var(--destructive-container)] px-4 py-2.5 text-xs text-[var(--on-destructive-container)]">
-            {loadError}
+            Updates paused. {loadError} {retryButton}
           </div>
         ) : null}
 
@@ -2184,17 +2241,18 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       {logSplitOpen ? (
         <LogSplitModal
           plan={plan}
-          defaultElapsedSeconds={Math.max(60, effectiveElapsedSeconds)}
+          defaultElapsedSeconds={Math.min(43200, Math.max(1, effectiveElapsedSeconds || 60))}
           defaultDistanceKm={Math.max(1.0, telemetry.estimatedDistanceKm)}
           onClose={() => setLogSplitOpen(false)}
           onSubmit={({ distanceKm, elapsedSeconds, note }) => {
-            onQueueSplit({
+            const persisted = onQueueSplit({
               planId: plan.id,
               distanceKm,
               elapsedSeconds,
               note,
               observedAtEpochMillis: Date.now(),
             });
+            if (!persisted) return;
             showToast(
               isOnline
                 ? 'Split logged — projections updated!'
