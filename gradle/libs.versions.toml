@@ -7,7 +7,8 @@ espressoCore = "3.7.0"
 lifecycle = "2.11.1"
 workManager = "2.12.0"
 activityCompose = "1.13.1"
-kotlin = "2.5.0"
+# CodeQL 2.27.7 requires Kotlin below 2.4.30. Revisit when its extractor supports 2.5.
+kotlin = { strictly = "2.4.21" }
 composeBom = "2026.12.00"
 googleDevtoolsKsp = "2.3.14"
 navigationCompose = "2.10.2"
