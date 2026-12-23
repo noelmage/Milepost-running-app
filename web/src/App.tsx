@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { AuthScreen } from './components/AuthScreen';
 import {
@@ -15,7 +15,7 @@ import {
   signOutUser,
 } from './firebase/auth';
 import { MilepostFirebaseServices, initMilepostFirebase } from './firebase/client';
-import { MilepostRepository } from './firebase/repository';
+import type { MilepostRepository } from './firebase/repository';
 
 const PlansHubScreen = React.lazy(() =>
   import('./components/PlansHubScreen').then(m => ({ default: m.PlansHubScreen })),
@@ -135,10 +135,23 @@ const Milepost: React.FC = () => {
     };
   }, []);
 
-  const repo = useMemo(() => {
-    if (!services) return null;
-    return new MilepostRepository(services.db, services.functions, () => userRef.current);
-  }, [services]);
+  // The sign-in screen only needs Auth. The service worker precaches both data
+  // chunks so a returning spectator can also open a plan offline.
+  const [repo, setRepo] = useState<MilepostRepository | null>(null);
+  useEffect(() => {
+    if (!services || !user || repo) return;
+    let active = true;
+    Promise.all([import('./firebase/dataServices'), import('./firebase/repository')])
+      .then(([{ initDataServices }, { MilepostRepository }]) => {
+        if (!active) return;
+        const { db, functions } = initDataServices(services.app);
+        setRepo(new MilepostRepository(db, functions, () => userRef.current));
+      })
+      .catch(() => {
+        if (active) setBootError('Unable to load race data. Check your connection and retry.');
+      });
+    return () => { active = false; };
+  }, [services, user, repo]);
 
   // Subscribe to user's plans
   useEffect(() => {
@@ -261,7 +274,7 @@ const Milepost: React.FC = () => {
     );
   }
 
-  if (!authReady || !services || !repo) {
+  if (!authReady || !services || (user && !repo)) {
     return (
       <div className="safe-top safe-bottom flex min-h-full items-center justify-center p-6">
         <div className="text-center">
@@ -276,7 +289,7 @@ const Milepost: React.FC = () => {
     );
   }
 
-  if (!user) {
+  if (!user || !repo) {
     return (
       <AuthScreen
         pendingJoinCode={pendingJoinCode}

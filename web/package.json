@@ -3,6 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "overrides": {
+    "workbox-build": { "glob": "14.0.9" }
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -13,7 +16,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "firebase": "^11.4.0",
+    "firebase": "13.5.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

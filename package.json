@@ -1,6 +1,10 @@
 {
   "name": "milepost-firestore-rules",
   "private": true,
+  "overrides": {
+    "archiver-utils": { "glob": "14.0.9" },
+    "exegesis": { "glob": "14.0.9" }
+  },
   "scripts": {
     "benchmark:firestore": "firebase emulators:exec --only firestore --project demo-no-project \"node functions/benchmark.cjs\"",
     "test:firestore-rules": "firebase emulators:exec --only firestore --project demo-no-project \"node --test firestore.test.js\""

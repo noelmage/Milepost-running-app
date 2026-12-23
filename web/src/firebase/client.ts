@@ -1,24 +1,10 @@
 import { FirebaseApp, FirebaseOptions, getApps, initializeApp } from 'firebase/app';
 import { Auth, browserLocalPersistence, getAuth, setPersistence } from 'firebase/auth';
-import {
-  Firestore,
-  initializeFirestore,
-  memoryLocalCache,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-} from 'firebase/firestore';
-import { Functions, getFunctions } from 'firebase/functions';
-
-export const FIRESTORE_DATABASE_ID =
-  'ai-studio-android-milepost-f3a84594-71cd-43b4-95f3-092634c2afd8';
 
 export interface MilepostFirebaseServices {
   app: FirebaseApp;
   auth: Auth;
-  db: Firestore;
-  functions: Functions;
   configSource: 'hosting-init' | 'vite-env' | 'cached-hosting';
-  persistenceMode: 'indexeddb' | 'memory';
 }
 
 let cachedPromise: Promise<MilepostFirebaseServices> | null = null;
@@ -120,30 +106,6 @@ export function initMilepostFirebase(): Promise<MilepostFirebaseServices> {
       // Safari Private Mode may restrict localStorage persistence; Firebase falls back cleanly
     }
 
-    let db: Firestore;
-    let persistenceMode: 'indexeddb' | 'memory' = 'indexeddb';
-    try {
-      db = initializeFirestore(
-        app,
-        {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
-        },
-        FIRESTORE_DATABASE_ID,
-      );
-    } catch {
-      persistenceMode = 'memory';
-      db = initializeFirestore(
-        app,
-        {
-          localCache: memoryLocalCache(),
-        },
-        FIRESTORE_DATABASE_ID,
-      );
-    }
-
-    const functions = getFunctions(app);
     if (source === 'hosting-init' && options.projectId === projectId) {
       try {
         window.localStorage.setItem(configKey, JSON.stringify(options));
@@ -151,7 +113,7 @@ export function initMilepostFirebase(): Promise<MilepostFirebaseServices> {
         // This session still works with the live configuration.
       }
     }
-    return { app, auth, db, functions, configSource: source, persistenceMode };
+    return { app, auth, configSource: source };
   })();
 
   cachedPromise.catch(() => {
