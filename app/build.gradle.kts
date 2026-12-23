@@ -17,6 +17,13 @@ configurations.matching { it.name.startsWith("_internal-unified-test-platform-")
   dependencyConstraints.add(
     project.dependencies.constraints.create("com.google.guava:guava:33.7.2-jre")
   )
+  // The device test runner also resolves SDK tooling outside the plugin classpath.
+  dependencyConstraints.add(
+    project.dependencies.constraints.create("org.apache.httpcomponents:httpclient:4.5.14")
+  )
+  dependencyConstraints.add(
+    project.dependencies.constraints.create("org.apache.commons:commons-lang3:3.18.0")
+  )
 }
 
 android {

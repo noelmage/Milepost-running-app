@@ -7,6 +7,12 @@ buildscript {
     // Align build-time transitive dependencies used by the Android Gradle Plugin.
     classpath(platform("org.bouncycastle:bc-jdk18on-bom:1.85"))
     constraints {
+      classpath("org.apache.httpcomponents:httpclient:4.5.14") {
+        because("Android SDK tooling pulls an older client through httpmime.")
+      }
+      classpath("org.apache.commons:commons-lang3:3.18.0") {
+        because("Use a patched version with commons-compress in SDK tooling.")
+      }
       classpath("com.google.guava:guava:33.7.2-jre") {
         because("Fixes GHSA/Dependabot #55 in AGP buildscript classpath.")
       }
