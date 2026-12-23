@@ -88,6 +88,7 @@ function mapPlan(id: string, data: DocumentData): CheerPlan {
     waveStartEpochMillis:
       typeof data.waveStartEpochMillis === 'number' ? data.waveStartEpochMillis : 0,
     startTimeSetBySplit: data.startTimeSetBySplit === true,
+    startTimeCorrected: data.startTimeCorrected === true,
     targetPaceSecPerKm:
       typeof data.targetPaceSecPerKm === 'number' ? data.targetPaceSecPerKm : 310,
     travelMode: parseTravelMode(data.travelMode),
@@ -787,6 +788,10 @@ export class MilepostRepository {
         });
       }
     });
+  }
+
+  async correctInferredStart(planId: string, expectedStart: number, correctedStart: number): Promise<void> {
+    await httpsCallable(this.functions, 'correctInferredStart')({ planId, expectedStart, correctedStart });
   }
 
   async rotateCrewCode(planId: string): Promise<void> {

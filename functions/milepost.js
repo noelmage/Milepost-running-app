@@ -224,6 +224,29 @@ function createMilepostHandlers({
     return result;
   }
 
+  // Keep split-anchored starts locked to direct client writes. Corrections
+  // change the clock only, preserving the original observations and race date.
+  async function correctInferredStart(request) {
+    const uid = requireUser(request);
+    const { planId, expectedStart, correctedStart } = request.data ?? {};
+    const planRef = planDocument(planId);
+    const now = clock();
+    requireValid(Number.isSafeInteger(expectedStart) && Number.isSafeInteger(correctedStart) &&
+      inRange(correctedStart, Math.max(1, now - 43_200_000), now),
+    "Choose a start within the last 12 hours.");
+    return db.runTransaction(async transaction => {
+      const plan = await organizerPlan(transaction, planRef, uid);
+      if (plan.raceStatus !== "LIVE" || plan.startTimeSetBySplit !== true ||
+          plan.waveStartEpochMillis !== expectedStart) {
+        throw new HttpsError("failed-precondition", "The race clock changed. Reopen the plan and check the start.");
+      }
+      transaction.update(planRef, {
+        waveStartEpochMillis: correctedStart, startTimeCorrected: true, updatedAt: serverTimestamp(),
+      });
+      return { correctedStart };
+    });
+  }
+
   async function rotateCrewCode(request) {
     const uid = requireUser(request);
     const planRef = planDocument(request.data?.planId);
@@ -389,7 +412,7 @@ function createMilepostHandlers({
   }
 
   return {
-    createCheerPlan, joinCheerPlan, rotateCrewCode, removeCrewMember, monitorCrewCodeGuessing,
+    createCheerPlan, joinCheerPlan, correctInferredStart, rotateCrewCode, removeCrewMember, monitorCrewCodeGuessing,
     logSplitCheckIn, deleteCheerPlan, cleanUpPlans: planDeletion.cleanUpPlans,
   };
 }

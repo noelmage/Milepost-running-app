@@ -8,11 +8,11 @@ import { formatDistance } from '../domain/formatters';
 interface CourseMapProps {
   routePoints: RoutePoint[];
   schedule: ComputedSpotSchedule[];
-  runnerPosition: RoutePoint;
+  runnerPosition: RoutePoint | null;
   useMiles: boolean;
   selectedSpotId: string | null;
   onSelectSpot: (spotId: string) => void;
-  onLongPressRoute: (point: RoutePoint) => void;
+  onLongPressRoute?: (point: RoutePoint) => void;
   className?: string;
 }
 
@@ -276,7 +276,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
     if (routePoints.length >= 2) {
       const [sx, sy] = project(routePoints[0].lat, routePoints[0].lng);
       // Completed portion up to runnerPosition.km
-      if (runnerPosition.km > 0.05) {
+      if (runnerPosition && runnerPosition.km > 0.05) {
         ctx.beginPath();
         ctx.moveTo(sx, sy);
         for (let i = 1; i < routePoints.length; i++) {
@@ -481,7 +481,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
   useEffect(() => {
     const canvas = pulseCanvasRef.current;
     if (!visible || !canvas) return;
-    if (routePoints.length < 2) {
+    if (!runnerPosition || routePoints.length < 2) {
       canvas.getContext('2d')?.clearRect(0, 0, size.width, size.height);
       return;
     }
@@ -522,7 +522,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
 
     rafId = window.requestAnimationFrame(drawFrame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [visible, isDark, project, routePoints.length, runnerPosition.lat, runnerPosition.lng, size.height, size.width]);
+  }, [visible, isDark, project, routePoints.length, runnerPosition?.lat, runnerPosition?.lng, size.height, size.width]);
 
   // Pointer & touch interactions: pan, pinch-zoom, tap-spot, long-press route to pin
   const gestureRef = useRef<{
@@ -610,7 +610,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
       cancelLongPress();
       const downX = e.clientX;
       const downY = e.clientY;
-      g.longPressTimer = window.setTimeout(() => {
+      if (onLongPressRoute) g.longPressTimer = window.setTimeout(() => {
         if (!g.moved && g.pointers.size === 1) {
           const near = findNearestRoutePoint(downX, downY);
           if (near) {
@@ -757,7 +757,7 @@ export const CourseMap: React.FC<CourseMapProps> = ({
 
       {/* Bottom-left instruction pill — kept separate from OSM attribution */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex max-w-[66%] items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1 text-[11px] font-medium text-[var(--muted)] shadow-sm backdrop-blur-xs">
-        <span className="truncate">Hold route to pin · Tap markers</span>
+        <span className="truncate">{onLongPressRoute ? 'Hold route to pin · Tap markers' : 'Tap markers'}</span>
         {schedule.some((s) => s.isParkingStop) ? (
           <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-[var(--parking)]">
             <span className="inline-flex h-4 w-4 items-center justify-center rounded-[4px] bg-[var(--parking)] font-mono-num text-[9px] font-bold text-white">

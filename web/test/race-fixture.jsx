@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { RaceDayScreen } from '../src/components/RaceDayScreen';
 import { plan, spots, member } from './race-data';
 
+window.start = plan.waveStartEpochMillis;
 window.fetches = 0;
 window.fetch = async () => {
   window.fetches++;
@@ -25,7 +26,17 @@ const repo = {
     return emit({ ...plan, id })(id, cb);
   },
   subscribeSpots: emit(spots),
-  subscribeSplits: emit([]),
+  subscribeSplits(_id, cb) {
+    window.finish = splits => {
+      cb(splits);
+      window.deliverPlan({ ...plan, id: _id, raceStatus: 'FINISHED' });
+    };
+    cb([]);
+    return noop;
+  },
+  updateRaceStatus(id, raceStatus) {
+    window.deliverPlan({ ...plan, id, raceStatus });
+  },
   subscribeCrew(_id, cb) {
     cb([member]);
     window.refreshCrew = () => cb([

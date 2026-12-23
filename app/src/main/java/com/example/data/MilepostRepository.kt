@@ -764,13 +764,18 @@ class MilepostRepository(
         }
     }
 
+    suspend fun correctInferredStart(planId: String, expectedStart: Long, correctedStart: Long): Result<Unit> =
+        manageCrew("correctInferredStart", mapOf(
+            "planId" to planId, "expectedStart" to expectedStart, "correctedStart" to correctedStart
+        ))
+
     suspend fun rotateCrewCode(planId: String): Result<Unit> =
         manageCrew("rotateCrewCode", mapOf("planId" to planId))
 
     suspend fun removeCrewMember(planId: String, memberUid: String): Result<Unit> =
         manageCrew("removeCrewMember", mapOf("planId" to planId, "memberUid" to memberUid))
 
-    private suspend fun manageCrew(callable: String, data: Map<String, String>): Result<Unit> {
+    private suspend fun manageCrew(callable: String, data: Map<String, Any>): Result<Unit> {
         return try {
             requireUserId()
             functions.getHttpsCallable(callable).call(data).await()

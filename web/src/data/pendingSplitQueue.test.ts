@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CheerPlan, ViewingSpot } from '../domain/models';
-import { computeProjectedPaceSecPerKm, computeSchedule, mergeRaceSplits } from '../domain/paceEngine';
+import { manualObservationMillis, computeProjectedPaceSecPerKm, computeSchedule, mergeRaceSplits } from '../domain/paceEngine';
 import {
   PendingSplit,
   PendingSplitQueue,
@@ -10,12 +12,23 @@ import {
 
 class MemoryStorage implements StorageAdapter {
   private map = new Map<string, string>();
+  removeItem(key: string) { this.map.delete(key); }
   getItem(key: string): string | null {
     return this.map.get(key) ?? null;
   }
   setItem(key: string, value: string): void {
     this.map.set(key, value);
   }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+});
+
+async function readStored(storage: MemoryStorage) {
+  const queue = new PendingSplitQueue(storage);
+  await queue.retryStorage();
+  return queue.getAll();
 }
 
 describe('PendingSplitQueue (Web Offline Queue)', () => {
@@ -31,15 +44,16 @@ describe('PendingSplitQueue (Web Offline Queue)', () => {
 
   it('reports quota errors, retries storage and replays the same split once', async () => {
     const storage = new MemoryStorage();
-    const write = storage.setItem.bind(storage);
-    storage.setItem = () => { throw new Error('Quota exceeded'); };
+    const write = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new Error('Quota exceeded');
+    });
     const queue = new PendingSplitQueue(storage);
-    queue.add(sample);
+    await queue.add(sample);
     expect(queue.storageFailed).toBe(true);
     expect(queue.getAll()[0].id).toBe(sample.id);
-    expect(new PendingSplitQueue(storage).getAll()).toEqual([]);
-    storage.setItem = write;
-    expect(queue.retryStorage()).toBe(true);
+    expect((await readStored(storage))).toEqual([]);
+    write.mockRestore();
+    expect(await queue.retryStorage()).toBe(true);
     const restored = new PendingSplitQueue(storage);
     const sent: string[] = [];
     for (let i = 0; i < 2; i++) {
@@ -49,27 +63,40 @@ describe('PendingSplitQueue (Web Offline Queue)', () => {
       });
     }
     expect(sent).toEqual([sample.id]);
-    restored.reconcileWithServer(sample.planId, new Set(sent));
-    expect(new PendingSplitQueue(storage).getAll()).toEqual([]);
+    await restored.reconcileWithServer(sample.userId, sample.planId, new Set(sent));
+    expect((await readStored(storage))).toEqual([]);
   });
 
-  it('preserves previously unreadable splits when storage recovers', () => {
+  it('preserves previously unreadable splits when storage recovers', async () => {
     const storage = new MemoryStorage();
-    new PendingSplitQueue(storage).add(sample);
+    storage.setItem('milepost_pending_splits_v1', JSON.stringify([{ ...sample, state: 'WAITING' }]));
     const read = storage.getItem.bind(storage);
     storage.getItem = () => { throw new Error('Access denied'); };
     const queue = new PendingSplitQueue(storage);
+    await queue.retryStorage();
     expect(queue.storageFailed).toBe(true);
-    queue.add({ ...sample, id: 'another' });
+    await queue.add({ ...sample, id: 'another' });
     storage.getItem = read;
-    expect(queue.retryStorage()).toBe(true);
-    expect(new PendingSplitQueue(storage).getAll().map(s => s.id)).toEqual([sample.id, 'another']);
+    expect(await queue.retryStorage()).toBe(true);
+    expect((await readStored(storage)).map(s => s.id)).toEqual(['another', sample.id]);
+    expect(storage.getItem('milepost_pending_splits_v1')).toBeNull();
+  });
+
+  it('merges concurrent tabs and prevents late responses from resurrecting an echo', async () => {
+    const a = new PendingSplitQueue();
+    const b = new PendingSplitQueue();
+    await Promise.all([a.add(sample), b.add({ ...sample, id: 'split-2' })]);
+    await a.reconcileWithServer('other', sample.planId, new Set([sample.id]));
+    expect(a.getAll()).toHaveLength(2);
+    await a.reconcileWithServer(sample.userId, sample.planId, new Set([sample.id]));
+    await b.setState(sample.id, 'SENT');
+    expect(b.getAll().map(item => item.id)).toEqual(['split-2']);
   });
 
   it('marks permanent rejections without blocking later valid sightings', async () => {
     const queue = new PendingSplitQueue(new MemoryStorage());
-    queue.add(sample);
-    queue.add({ ...sample, id: 'next' });
+    await queue.add(sample);
+    await queue.add({ ...sample, id: 'next', observedAtEpochMillis: sample.observedAtEpochMillis + 1 });
     const result = await queue.sendWaiting(sample.userId, () => true, async split => {
       if (split.id === sample.id) throw { code: 'functions/failed-precondition', message: 'Race finished' };
       return {};
@@ -78,19 +105,20 @@ describe('PendingSplitQueue (Web Offline Queue)', () => {
     expect(queue.getAll().map(s => s.state)).toEqual(['REJECTED', 'SENT']);
   });
 
-  it('retains identity and observation timestamp across reload', () => {
+  it('retains identity and observation timestamp across reload', async () => {
     const storage = new MemoryStorage();
     const queue = new PendingSplitQueue(storage);
-    queue.add(sample);
+    await queue.add(sample);
 
     const reloaded = new PendingSplitQueue(storage);
+    await reloaded.retryStorage();
     expect(reloaded.getAll()).toEqual([{ ...sample, state: 'WAITING' }]);
 
-    reloaded.setState(sample.id, 'SENT');
-    expect(new PendingSplitQueue(storage).getAll()).toEqual([{ ...sample, state: 'SENT' }]);
+    await reloaded.setState(sample.id, 'SENT');
+    expect((await readStored(storage))).toEqual([{ ...sample, state: 'SENT' }]);
 
-    reloaded.remove([sample.id]);
-    expect(new PendingSplitQueue(storage).getAll()).toEqual([]);
+    await reloaded.remove([sample.id]);
+    expect((await readStored(storage))).toEqual([]);
   });
 
   it('updates local ETA immediately and deduplicates when server echo arrives', () => {
@@ -139,6 +167,13 @@ describe('PendingSplitQueue (Web Offline Queue)', () => {
       },
     ];
 
+    const start = plan.waveStartEpochMillis;
+    const observedAtEpochMillis = manualObservationMillis(start, 3000, start + 3600000);
+    const delayed = pendingSplitToCheckIn({ ...sample, elapsedSeconds: 3000, observedAtEpochMillis, state: 'WAITING' });
+    const next = computeSchedule({ ...plan, targetPaceSecPerKm: 300 },
+      [{ ...spots[0], distanceKm: 15 }], [delayed], 3600)[0];
+    expect(next.runnerEtaEpochMillis).toBe(start + 75 * 60000);
+
     const queued = pendingSplitToCheckIn({ ...sample, state: 'WAITING' });
     const localSplits = mergeRaceSplits([], [queued]);
     const originalEta = computeSchedule(plan, spots, [], 3000)[0].runnerEtaEpochMillis;
@@ -162,8 +197,8 @@ describe('PendingSplitQueue (Web Offline Queue)', () => {
       id: 'split-2',
       userId: 'crew-2',
     };
-    queue.add(sample);
-    queue.add(other);
+    await queue.add(sample);
+    await queue.add(other);
 
     const attempts: PendingSplit[] = [];
     const send = async (sighting: PendingSplit) => {

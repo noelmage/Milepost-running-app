@@ -15,6 +15,14 @@ object RaceTiming {
         return (h.toInt() * 3600 + m.toInt() * 60 + s.toInt()).takeIf { it in 1..MAX_SECONDS }
     }
 
-    fun finishedSeconds(splitSeconds: List<Int>, distanceKm: Double, paceSeconds: Int): Int =
-        splitSeconds.maxOrNull() ?: (distanceKm * paceSeconds).toInt()
+    fun manualObservationMillis(startMillis: Long?, elapsedSeconds: Int, nowMillis: Long): Long =
+        startMillis?.takeIf { it > 0L }
+            ?.let { (it + elapsedSeconds * 1000L).coerceAtMost(nowMillis) }
+            ?: nowMillis
+
+    // Never promote a target or a partial split to a result. Conflicting
+    // reports at the line require the crew to check the split log.
+    fun finishedSeconds(distanceKm: Double, confirmed: List<Pair<Double, Int>>): Int? =
+        confirmed.filter { (distance, seconds) -> distance == distanceKm && seconds in 1..MAX_SECONDS }
+            .map { it.second }.distinct().singleOrNull()
 }

@@ -57,6 +57,7 @@ import kotlin.math.roundToInt
 fun LogSplitSheet(
     plan: CheerPlan,
     defaultDistanceKm: Double,
+    clockKnown: Boolean,
     defaultElapsedSeconds: Int,
     onDismiss: () -> Unit,
     onSubmit: (distanceKm: Double, elapsedSeconds: Int, note: String) -> Unit
@@ -106,7 +107,11 @@ fun LogSplitSheet(
                 EditorialSectionKicker("Live Pace Recalibration")
                 Text("Log Runner Split Check-In", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    text = "Recording a sighting or timing-mat split immediately updates every future viewing spot ETA for your crew.",
+                    text = if (clockKnown) {
+                        "Enter elapsed time at the sighting. Future times use the save time."
+                    } else {
+                        "Saving records a sighting now and infers the start from the elapsed time."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -119,6 +124,11 @@ fun LogSplitSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                FilterChip(
+                    selected = distanceKm == plan.totalDistanceKm,
+                    onClick = { changeDistance(plan.totalDistanceKm) },
+                    label = { Text("Finish line") }
+                )
                 quickMarkers.forEach { kmMark ->
                     FilterChip(
                         selected = kotlin.math.abs(distanceKm - kmMark) < 0.4,

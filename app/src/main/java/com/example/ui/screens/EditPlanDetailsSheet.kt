@@ -80,6 +80,7 @@ fun EditPlanDetailsSheet(
     isOrganizer: Boolean,
     currentRoutePointCount: Int = 0,
     onDismiss: () -> Unit,
+    onCorrectStart: (Long, Long) -> Unit,
     onReplaceCourseRoute: ((ParsedGpxCourse) -> Unit)? = null,
     onSave: (
         raceName: String,
@@ -136,7 +137,9 @@ fun EditPlanDetailsSheet(
         }
     }
 
-    val canEditStartTime = !plan.startTimeSetBySplit
+    val expectedStart = remember(plan.id) { plan.waveStartEpochMillis }
+    val canCorrect = plan.startTimeSetBySplit && isOrganizer && plan.raceStatus == "LIVE"
+    val canEditStartTime = !plan.startTimeSetBySplit || canCorrect
     val initialCalendar = remember(plan.waveStartEpochMillis) {
         Calendar.getInstance().apply {
             if (plan.waveStartEpochMillis > 0L) {
@@ -186,6 +189,7 @@ fun EditPlanDetailsSheet(
         }.timeInMillis
     }
 
+    val correctionPending = canCorrect && computedWaveEpochMillis / 60000L != expectedStart / 60000L
     val activeStartHour = if (canEditStartTime) waveHour else initialCalendar.get(Calendar.HOUR_OF_DAY)
     val activeStartMinute = if (canEditStartTime) waveMinute else initialCalendar.get(Calendar.MINUTE)
     val activeStartEpochMillis = if (canEditStartTime) computedWaveEpochMillis else plan.waveStartEpochMillis
@@ -392,8 +396,17 @@ fun EditPlanDetailsSheet(
                             }
                         }
                     }
-                    if (!canEditStartTime) {
-                        Text("The race clock started with the first split.", style = MaterialTheme.typography.bodySmall)
+                    if (plan.startTimeSetBySplit) {
+                        Text(
+                            if (plan.startTimeCorrected) "Start corrected by organizer." else "Start inferred from first sighting.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (correctionPending) {
+                            Text("Existing split records stay unchanged.", style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = { onCorrectStart(expectedStart, computedWaveEpochMillis) }) {
+                                Text("Save clock only")
+                            }
+                        }
                     }
                 }
             }
@@ -765,12 +778,12 @@ fun EditPlanDetailsSheet(
                         raceName,
                         runnerName,
                         runnerBib,
-                        computedWaveEpochMillis.takeIf { canEditStartTime },
+                        computedWaveEpochMillis.takeIf { !plan.startTimeSetBySplit },
                         effectivePaceSecPerKm,
                         useMiles
                     )
                 },
-                enabled = canSave,
+                enabled = canSave && !correctionPending,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()

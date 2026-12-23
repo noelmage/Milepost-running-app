@@ -377,10 +377,15 @@ export function mergeRaceSplits(shared: SplitCheckIn[], queued: SplitCheckIn[]):
   return combined.sort(compareSplits);
 }
 
-export function finishedSeconds(distanceKm: number, paceSeconds: number, splits: Pick<SplitCheckIn, 'elapsedSeconds'>[]): number {
-  return splits.length
-    ? splits.reduce((max, split) => Math.max(max, split.elapsedSeconds), 0)
-    : Math.trunc(distanceKm * paceSeconds);
+export function manualObservationMillis(start: number | null, elapsedSeconds: number, now: number): number {
+  return start && start > 0 ? Math.min(start + elapsedSeconds * 1000, now) : now;
+}
+
+export function finishedSeconds(distanceKm: number, confirmed: Pick<SplitCheckIn, 'distanceKm' | 'elapsedSeconds'>[]): number | null {
+  const times = new Set(confirmed
+    .filter(split => split.distanceKm === distanceKm && split.elapsedSeconds > 0 && split.elapsedSeconds <= 43200)
+    .map(split => split.elapsedSeconds));
+  return times.size === 1 ? [...times][0] : null;
 }
 
 function projectionEpochMillis(split: SplitCheckIn, plan: CheerPlan): number {

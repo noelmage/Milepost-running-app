@@ -64,7 +64,8 @@ data class RaceDayBundle(
     val telemetry: LiveRaceTelemetry,
     val currentUserId: String,
     val myCrewEntry: CrewMember?,
-    val suggestedSpots: List<SuggestedSpotOption> = emptyList()
+    val suggestedSpots: List<SuggestedSpotOption> = emptyList(),
+    val confirmedFinish: Int? = null
 ) {
     val isOrganizer: Boolean get() = plan.ownerId == currentUserId
     val isFinished: Boolean get() = plan.parsedRaceStatus() == RaceStatus.FINISHED
@@ -154,11 +155,12 @@ class RaceDayViewModel internal constructor(
                 (it.observedAtEpochMillis - it.elapsedSeconds * 1000L).coerceAtLeast(1L)
             } ?: plan.waveStartEpochMillis
             val projectionPlan = if (firstLocal != null) plan.copy(waveStartEpochMillis = start) else plan
+            val confirmedFinish = if (status == RaceStatus.FINISHED) {
+                RaceTiming.finishedSeconds(plan.totalDistanceKm, sharedSplits.map { it.distanceKm to it.elapsedSeconds })
+            } else null
             val liveElapsed = when (status) {
                 RaceStatus.LIVE -> ((nowMillis - start) / 1000L).toInt().coerceAtLeast(0)
-                RaceStatus.FINISHED -> RaceTiming.finishedSeconds(
-                    splits.map { it.elapsedSeconds }, plan.totalDistanceKm, plan.targetPaceSecPerKm
-                )
+                RaceStatus.FINISHED -> confirmedFinish ?: 0
                 RaceStatus.PLANNED -> if (firstLocal == null) 0 else ((nowMillis - start) / 1000L).toInt().coerceAtLeast(0)
             }
             val effectiveElapsed = previewSec ?: liveElapsed
@@ -201,7 +203,8 @@ class RaceDayViewModel internal constructor(
                     telemetry = telemetry,
                     currentUserId = currentUserId,
                     myCrewEntry = myCrewEntry,
-                    suggestedSpots = suggestedSpots
+                    suggestedSpots = suggestedSpots,
+                    confirmedFinish = confirmedFinish
                 )
             )
         }
@@ -221,11 +224,15 @@ class RaceDayViewModel internal constructor(
         _selectedSpotId.value = spotId
     }
 
+    private val rehearsing get() = _previewElapsedSeconds.value != null
+
     fun setPreviewElapsedSeconds(seconds: Int?) {
+        if (seconds != null && _isBusy.value) return
         _previewElapsedSeconds.value = seconds
     }
 
     fun startRaceNow() {
+        if (rehearsing) return
         viewModelScope.launch {
             _isBusy.value = true
             _previewElapsedSeconds.value = null
@@ -243,6 +250,7 @@ class RaceDayViewModel internal constructor(
     }
 
     fun markRaceFinished() {
+        if (rehearsing) return
         viewModelScope.launch {
             _isBusy.value = true
             _previewElapsedSeconds.value = null
@@ -256,7 +264,7 @@ class RaceDayViewModel internal constructor(
     }
 
     fun reopenRace() {
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
             _previewElapsedSeconds.value = null
@@ -269,6 +277,20 @@ class RaceDayViewModel internal constructor(
         }
     }
 
+    fun correctInferredStart(expectedStart: Long, correctedStart: Long) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (rehearsing || _isBusy.value || current.isFinished || !current.isOrganizer) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.correctInferredStart(planId, expectedStart, correctedStart)
+            _isBusy.value = false
+            _snackbarMessage.value = result.fold(
+                onSuccess = { "Race clock corrected. Existing split records are unchanged." },
+                onFailure = { it.message ?: "Could not correct the race clock." }
+            )
+        }
+    }
+
     fun updatePlanDetails(
         raceName: String,
         runnerName: String,
@@ -277,6 +299,7 @@ class RaceDayViewModel internal constructor(
         targetPaceSecPerKm: Int,
         useMiles: Boolean
     ) {
+        if (rehearsing) return
         val current = (uiState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
             _isBusy.value = true
@@ -311,6 +334,7 @@ class RaceDayViewModel internal constructor(
         trafficLevel: TrafficLevel,
         arrivalBufferMinutes: Int
     ) {
+        if (rehearsing) return
         val current = (uiState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
             _isBusy.value = true
@@ -382,7 +406,7 @@ class RaceDayViewModel internal constructor(
         insertIndex: Int? = null
     ) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -426,7 +450,7 @@ class RaceDayViewModel internal constructor(
         insertIndex: Int? = null
     ) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -477,7 +501,7 @@ class RaceDayViewModel internal constructor(
 
     fun moveSpot(spotId: String, delta: Int) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value || current.isFinished) return
+        if (rehearsing || _isBusy.value || current.isFinished) return
         val ordered = current.schedule.map { it.spot }.toMutableList()
         val fromIdx = ordered.indexOfFirst { it.id == spotId }
         val toIdx = fromIdx + delta
@@ -500,7 +524,7 @@ class RaceDayViewModel internal constructor(
 
     fun resetOrderByCourseMile() {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value || current.isFinished) return
+        if (rehearsing || _isBusy.value || current.isFinished) return
         val sortedByMile = current.schedule
             .map { it.spot }
             .sortedWith(compareBy<ViewingSpot> { it.distanceKm }.thenBy { it.orderIndex })
@@ -520,7 +544,7 @@ class RaceDayViewModel internal constructor(
 
     fun refreshAddressPinLocations(context: Context) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value || current.isFinished) return
+        if (rehearsing || _isBusy.value || current.isFinished) return
         val syncableItems = current.schedule.filter { !it.isBreakStop }
         if (syncableItems.isEmpty()) {
             _snackbarMessage.value = "No stops to re-sync."
@@ -648,7 +672,7 @@ class RaceDayViewModel internal constructor(
 
     fun replaceCourseWithImportedRoute(parsedCourse: ParsedGpxCourse) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value || current.isFinished || !current.isOrganizer) return
+        if (rehearsing || _isBusy.value || current.isFinished || !current.isOrganizer) return
         if (parsedCourse.routePoints.size < 2) {
             _snackbarMessage.value = "Imported route must contain at least 2 points."
             return
@@ -729,7 +753,7 @@ class RaceDayViewModel internal constructor(
         replaceExistingCheerAndParking: Boolean
     ) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         val ready = items.filter { it.selected && it.isResolved }
         if (ready.isEmpty()) {
             _snackbarMessage.value = "Select at least one located stop to import."
@@ -809,7 +833,7 @@ class RaceDayViewModel internal constructor(
 
     fun addSuggestedSpot(candidate: CandidateSpot) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -853,7 +877,7 @@ class RaceDayViewModel internal constructor(
         note: String
     ) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         val cheerSpots = current.schedule
             .filter { it.spot.isCheerStop() }
             .map { it.spot }
@@ -932,7 +956,7 @@ class RaceDayViewModel internal constructor(
     }
 
     fun updateBreakStartTime(spotId: String, plannedStartEpochMillis: Long) {
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -953,7 +977,7 @@ class RaceDayViewModel internal constructor(
 
     fun toggleSkipSpot(spotId: String) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         val currentlySkipped = current.myCrewEntry?.isSkipping(spotId) == true
         val skip = !currentlySkipped
         _isBusy.value = true
@@ -982,6 +1006,7 @@ class RaceDayViewModel internal constructor(
     }
 
     fun removeSpot(spotId: String) {
+        if (rehearsing) return
         viewModelScope.launch {
             val res = repository.deleteSpot(planId, spotId)
             res.fold(
@@ -995,7 +1020,12 @@ class RaceDayViewModel internal constructor(
     }
 
     fun logSplit(distanceKm: Double, elapsedSeconds: Int, note: String) {
-        queueSplit(distanceKm, elapsedSeconds, note, System.currentTimeMillis())
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        val start = current.raceStartEpochMillis.takeIf {
+            current.plan.parsedRaceStatus() == RaceStatus.LIVE || current.provisionalStart
+        }
+        val observed = RaceTiming.manualObservationMillis(start, elapsedSeconds, System.currentTimeMillis())
+        queueSplit(distanceKm, elapsedSeconds, note, observed)
     }
 
     fun logRunnerPassedSpot(spot: ViewingSpot) {
@@ -1012,7 +1042,7 @@ class RaceDayViewModel internal constructor(
 
     private fun queueSplit(distanceKm: Double, elapsedSeconds: Int, note: String, observedAt: Long) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value || current.isFinished) return
+        if (rehearsing || _isBusy.value || current.isFinished) return
         if (distanceKm !in 0.1..100.0) {
             _snackbarMessage.value = "Split distance must be between 0.1 and 100 km."
             return
@@ -1043,12 +1073,14 @@ class RaceDayViewModel internal constructor(
     }
 
     fun dismissRejectedSplit(splitId: String) {
+        if (rehearsing) return
         val current = (uiState.value as? UiState.Success)?.data ?: return
         if (current.rejectedSplits.none { it.id == splitId }) return
         viewModelScope.launch { splitQueue.remove(setOf(splitId)) }
     }
 
     fun deleteSplit(splitId: String) {
+        if (rehearsing) return
         viewModelScope.launch {
             _isBusy.value = true
             val res = repository.deleteSplitCheckIn(planId, splitId)
@@ -1069,6 +1101,7 @@ class RaceDayViewModel internal constructor(
     }
 
     private fun manageCrew(successMessage: String, errorMessage: String, operation: suspend () -> Result<Unit>) {
+        if (rehearsing) return
         val current = (uiState.value as? UiState.Success)?.data ?: return
         if (!current.isOrganizer || _isBusy.value) return
         _isBusy.value = true
@@ -1086,6 +1119,7 @@ class RaceDayViewModel internal constructor(
     }
 
     fun checkInToSpot(spotId: String, spotName: String, status: CrewStatus, note: String) {
+        if (rehearsing) return
         val current = (uiState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
             saveCrewStatus(spotId, spotName, status, note, current.isOrganizer)
@@ -1094,7 +1128,7 @@ class RaceDayViewModel internal constructor(
 
     fun toggleItineraryCheckIn(spotId: String, spotName: String, undo: Boolean) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (_isBusy.value) return
+        if (rehearsing || _isBusy.value) return
         _isBusy.value = true
         viewModelScope.launch {
             try {

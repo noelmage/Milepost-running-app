@@ -193,6 +193,7 @@ export interface CheerPlan {
   runnerBib: string;
   waveStartEpochMillis: number;
   startTimeSetBySplit: boolean;
+  startTimeCorrected?: boolean;
   targetPaceSecPerKm: number;
   travelMode: TravelMode;
   trafficLevel: TrafficLevel;

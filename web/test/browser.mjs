@@ -74,6 +74,12 @@ try {
   await page.getByText('Could not load this plan').waitFor();
   await page.getByRole('button', { name: 'Retry' }).click();
   const logSplit = page.getByRole('button', { name: 'Log Split', exact: true }).first();
+  await page.getByRole('button', { name: 'Dry-Run', exact: true }).click();
+  await page.getByRole('slider', { name: 'Rehearsal elapsed time' }).press('ArrowRight');
+  assert.equal(await page.getByRole('button', { name: /Log Split|Just Passed|Start Gun|Finish Race|Reopen Race|Check In/ }).count(), 0);
+  assert.equal(await page.evaluate(() => window.lastSplit), undefined);
+  await page.getByRole('button', { name: 'Exit Dry-Run' }).click();
+  console.log('PASS rehearsal is read-only and exits to live controls');
   await logSplit.click();
   const dialog = page.getByRole('dialog');
   await dialog.waitFor();
@@ -86,7 +92,7 @@ try {
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   assert(await logSplit.evaluate(el => el === document.activeElement));
-  for (const [h, m, s, expected] of [[1, 23, 45, 5025], [7, 30, 0, 27000]]) {
+  for (const [h, m, s, expected] of [[0, 50, 0, 3000], [1, 23, 45, 5025], [7, 30, 0, 27000]]) {
     await logSplit.click();
     await dialog.getByLabel('Hours').fill(String(h));
     await dialog.getByLabel('Minutes').fill(String(m));
@@ -94,8 +100,23 @@ try {
     await dialog.getByText('Save Split').click();
     await dialog.waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => window.lastSplit.elapsedSeconds), expected);
+    if (expected === 3000) assert.equal(await page.evaluate(() => window.lastSplit.observedAtEpochMillis - window.start), 3000000);
   }
   console.log('PASS retry, modal keyboard focus and precise split times');
+  await logSplit.click();
+  await dialog.getByText('Use finish line').click();
+  await dialog.getByText('Save Split').click();
+  assert.equal(await page.evaluate(() => window.lastSplit.distanceKm), 42.195);
+  await page.evaluate(() => window.finish([]));
+  await page.getByText('Finish time unknown').first().waitFor();
+  assert.equal(await page.getByText(/Est. Finish/).count(), 0);
+  await page.evaluate(() => window.finish([{ ...window.lastSplit, id: 'partial', distanceKm: 10, elapsedSeconds: 3000 }]));
+  await page.getByText(/Last sighting .*0:50:00/).first().waitFor();
+  await page.getByText('Reopen Race', { exact: true }).first().click();
+  await logSplit.waitFor();
+  await page.evaluate(() => window.finish([{ ...window.lastSplit, id: 'result', elapsedSeconds: 12500 }]));
+  await page.getByText(/Finish sighting .*3:28:20/).first().waitFor();
+  console.log('PASS unknown finish, partial sighting, reopening and finish-line time');
   await verifyOfflineStartup(path.resolve('dist'));
   // Exercise the real App, service worker and storage, with a synthetic account and crew.
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'milepost-session-'));
@@ -124,9 +145,11 @@ try {
 }
 
 async function verifyOfflineStartup(dist, signedIn = false) {
+  const receipts = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1').pathname;
     if (signedIn && url === '/test-splits' && req.method === 'POST') {
+      receipts.push(req.headers['x-split-id']);
       res.writeHead(204);
       return res.end();
     }
@@ -145,12 +168,13 @@ async function verifyOfflineStartup(dist, signedIn = false) {
     res.end(fs.readFileSync(file));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const app = await browser.newPage();
+  const context = await browser.newContext();
+  const app = await context.newPage();
   app.setDefaultTimeout(10000);
   app.on('pageerror', error => errors.push(error.message));
   try {
     const url = 'http://127.0.0.1:' + server.address().port;
-    if (signedIn) return await checkReconnect(app, url);
+    if (signedIn) return await checkReconnect(app, url, receipts);
     await app.goto(url);
     const signIn = app.getByRole('button', { name: 'Sign in with Google' });
     await signIn.waitFor();
@@ -189,12 +213,12 @@ async function verifyOfflineStartup(dist, signedIn = false) {
     await signIn.waitFor();
     console.log('PASS missing offline configuration and online retry');
   } finally {
-    await app.close();
+    await context.close();
     server.close();
   }
 }
 
-async function checkReconnect(app, url) {
+async function checkReconnect(app, url, receipts) {
   const session = await app.context().newCDPSession(app);
   await session.send('Network.enable');
   // Throttle requests without overriding navigator.onLine for the offline test.
@@ -236,16 +260,22 @@ async function checkReconnect(app, url) {
     }), false, 'Hosting should be unreachable while offline');
   }
   await app.waitForFunction(() => !!navigator.serviceWorker.controller);
+  const other = await app.context().newPage();
+  await other.goto(url);
+  await other.getByText('Retry').click();
+  await other.getByText('Boston Marathon', { exact: true }).first().click();
+  const otherLog = other.getByRole('button', { name: 'Log Split', exact: true }).first();
+  await otherLog.waitFor();
   await app.context().setOffline(true);
   await reloadOffline();
   await plan.click();
   await log.waitFor();
   await app.evaluate(() => {
-    const save = Storage.prototype.setItem;
-    window.recover = () => { Storage.prototype.setItem = save; };
-    Storage.prototype.setItem = function (key, value) {
-      if (key === 'milepost_pending_splits_v1') throw new DOMException('Full', 'QuotaExceededError');
-      return save.call(this, key, value);
+    const save = IDBObjectStore.prototype.put;
+    window.recover = () => { IDBObjectStore.prototype.put = save; };
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'splits') throw new DOMException('Full', 'QuotaExceededError');
+      return save.apply(this, args);
     };
   });
   await log.click();
@@ -256,16 +286,43 @@ async function checkReconnect(app, url) {
   await app.evaluate(() => window.recover());
   await app.getByText('Retry storage').click();
   await app.getByText(/1 split saved on this device/).waitFor();
-  const id = await app.evaluate(() => JSON.parse(localStorage.milepost_pending_splits_v1)[0].id);
+  await otherLog.click();
+  await other.getByLabel('Hours', { exact: true }).fill('0');
+  await other.getByLabel('Minutes', { exact: true }).fill('30');
+  await other.getByText('Save Split').click();
+  await app.getByText(/2 splits saved on this device/).waitFor();
+  assert.deepEqual(await other.evaluate(() => window.sent), []);
+  await other.reload();
+  await other.getByText('Boston Marathon', { exact: true }).first().click();
+  await other.getByText(/2 splits saved on this device/).waitFor();
   await reloadOffline();
   await plan.click();
-  await app.getByText(/1 split saved on this device/).waitFor();
+  await app.getByText(/2 splits saved on this device/).waitFor();
   assert.deepEqual(await app.evaluate(() => window.sent), []);
+  const stored = await app.evaluate(() => {
+    window.readQueue = async () => {
+      const db = await new Promise(resolve => {
+        const req = indexedDB.open('milepost-split-queue');
+        req.onsuccess = () => resolve(req.result);
+      });
+      const req = db.transaction('splits').objectStore('splits').getAll();
+      db.close();
+      return new Promise(resolve => { req.onsuccess = () => resolve(req.result); });
+    };
+    return window.readQueue();
+  });
+  assert.deepEqual(receipts, []);
+  assert.deepEqual(stored.map(s => s.state), ['WAITING', 'WAITING']);
+  const ids = stored.map(s => s.id);
+  assert.equal(new Set(ids).size, 2);
   await app.context().setOffline(false);
   await setDeviceOffline(false);
-  await app.waitForFunction(() => window.sent.length && localStorage.milepost_pending_splits_v1 === '[]');
+  await app.waitForFunction(async () => (await window.readQueue()).length === 0);
   await app.evaluate(() => window.dispatchEvent(new Event('online')));
-  assert.deepEqual(await app.evaluate(() => window.sent), [id]);
+  await app.evaluate(() => navigator.locks.request('milepost-sync-u', () => {}));
+  assert.deepEqual(receipts.sort(), ids);
+  assert.deepEqual([...(await app.evaluate(() => window.sent)), ...(await other.evaluate(() => window.sent))].sort(), ids);
+  await other.close();
   await session.detach();
-  console.log('PASS hub retry, offline plan, quota failure, recovery, reload and one confirmed split');
+  console.log('PASS hub retry, offline plan, quota failure, recovery, two offline tabs, reload and two confirmed splits');
 }

@@ -175,6 +175,7 @@ fun RaceDayCommandScreen(
     }
 
     val bundle = (state as? UiState.Success)?.data
+    val rehearsing = bundle?.telemetry?.previewModeActive == true
     val planId = bundle?.plan?.id.orEmpty()
     var alertsSummary by remember(planId) {
         mutableStateOf(AlertsSyncSummary(enabled = false, scheduledCount = 0, nextTriggerEpochMillis = null))
@@ -194,7 +195,8 @@ fun RaceDayCommandScreen(
             "${it.spot.id}:${it.runnerEtaEpochMillis}:${it.passedByRunner}:${it.isSkippedByMe}:${it.isBreakStop}:${it.isParkingStop}:${it.parkByEpochMillis}:${it.recommendedLeavePrevEpochMillis}"
         }.orEmpty()
     }
-    LaunchedEffect(bundle?.plan?.id, scheduleAlertSignature, alertsSummary.enabled) {
+    LaunchedEffect(bundle?.plan?.id, scheduleAlertSignature, alertsSummary.enabled, rehearsing) {
+        if (rehearsing) return@LaunchedEffect
         val data = bundle ?: return@LaunchedEffect
         if (alertsSummary.enabled && !data.isFinished) {
             alertsSummary = withContext(Dispatchers.IO) {
@@ -273,7 +275,9 @@ fun RaceDayCommandScreen(
                         }
                     },
                     actions = {
-                        if (bundle != null) {
+                        if (rehearsing) {
+                            TextButton(onClick = { viewModel.setPreviewElapsedSeconds(null) }) { Text("Exit Dry-Run") }
+                        } else if (bundle != null) {
                             if (!bundle.isFinished) {
                                 IconButton(
                                     onClick = { showReadinessSheet = true },
@@ -311,7 +315,7 @@ fun RaceDayCommandScreen(
                 )
             },
             bottomBar = {
-                if (!isExpanded && bundle != null) {
+                if (!isExpanded && !rehearsing && bundle != null) {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         RaceDayTab.entries.forEachIndexed { idx, tab ->
                             NavigationBarItem(
@@ -397,7 +401,7 @@ fun RaceDayCommandScreen(
                             .consumeWindowInsets(innerPadding)
                             .imePadding()
                     ) {
-                        if (isExpanded) {
+                        if (isExpanded && !rehearsing) {
                             NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                                 RaceDayTab.entries.forEachIndexed { idx, tab ->
                                     NavigationRailItem(
@@ -414,7 +418,7 @@ fun RaceDayCommandScreen(
                         val onQuickJustPassed: (ComputedSpotSchedule) -> Unit = { spotSchedule ->
                             viewModel.logRunnerPassedSpot(spotSchedule.spot)
                         }
-                        val onDropSpotOnMap: ((RoutePoint) -> Unit)? = if (!data.isFinished) {
+                        val onDropSpotOnMap: ((RoutePoint) -> Unit)? = if (!data.isFinished && !rehearsing) {
                             { snapped ->
                                 droppedSpotDistanceKm = snapped.km.coerceIn(0.5, data.plan.totalDistanceKm)
                                 droppedSpotPinPoint = snapped
@@ -449,7 +453,7 @@ fun RaceDayCommandScreen(
                             }
 
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                when (RaceDayTab.entries[activeTab]) {
+                                when (if (rehearsing) RaceDayTab.ITINERARY else RaceDayTab.entries[activeTab]) {
                                     RaceDayTab.ITINERARY -> {
                                         if (isExpanded) {
                                             Row(
@@ -520,7 +524,7 @@ fun RaceDayCommandScreen(
                                                     EditorialCourseMap(
                                                         routePoints = data.routePoints,
                                                         spots = mapPins,
-                                                        runnerPosition = data.telemetry.runnerPosition,
+                                                        runnerPosition = data.telemetry.runnerPosition.takeUnless { data.isFinished },
                                                         selectedSpotId = selectedSpotId,
                                                         interactive = true,
                                                         allowUnzoomedPan = true,
@@ -635,9 +639,12 @@ fun RaceDayCommandScreen(
         }
     }
 
+    if (rehearsing) return
+
     if (showSplitSheet && bundle != null) {
         LogSplitSheet(
             plan = bundle.plan,
+            clockKnown = bundle.plan.parsedRaceStatus() == RaceStatus.LIVE || bundle.provisionalStart,
             defaultDistanceKm = splitSheetDefaultKm ?: bundle.telemetry.estimatedDistanceKm.coerceAtLeast(5.0),
             defaultElapsedSeconds = splitSheetDefaultElapsedSeconds ?: bundle.telemetry.effectiveElapsedSeconds,
             onDismiss = {
@@ -738,6 +745,10 @@ fun RaceDayCommandScreen(
             isOrganizer = bundle.isOrganizer,
             currentRoutePointCount = bundle.routePoints.size,
             onDismiss = { showEditDetailsSheet = false },
+            onCorrectStart = { expected, corrected ->
+                showEditDetailsSheet = false
+                viewModel.correctInferredStart(expected, corrected)
+            },
             onReplaceCourseRoute = if (bundle.isOrganizer && !bundle.isFinished) {
                 { parsedCourse ->
                     showEditDetailsSheet = false
@@ -857,7 +868,7 @@ private fun ItineraryPane(
                 EditorialCourseMap(
                     routePoints = bundle.routePoints,
                     spots = mapPins,
-                    runnerPosition = bundle.telemetry.runnerPosition,
+                    runnerPosition = bundle.telemetry.runnerPosition.takeUnless { bundle.isFinished },
                     selectedSpotId = selectedSpotId,
                     interactive = true,
                     allowUnzoomedPan = false,
@@ -868,6 +879,22 @@ private fun ItineraryPane(
                         .height(220.dp)
                 )
             }
+        }
+
+        if (bundle.telemetry.previewModeActive) {
+            itemsIndexed(bundle.schedule, key = { _, item -> item.spot.id }) { _, item ->
+                val label = when {
+                    item.isSkippedByMe -> "Skipped"
+                    item.passedByRunner -> "Passed"
+                    item.spot.id == bundle.telemetry.nextSpot?.spot?.id -> "Next stop"
+                    else -> "Upcoming"
+                }
+                Column {
+                    Text(item.spot.name, style = MaterialTheme.typography.titleSmall)
+                    Text("${RaceFormatters.formatClockTime(item.runnerEtaEpochMillis)} · $label")
+                }
+            }
+            return@LazyColumn
         }
 
         item {
@@ -1158,90 +1185,105 @@ private fun LiveTelemetryHeaderCard(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    EditorialSectionKicker(
-                        text = if (t.previewModeActive) "Dry-Run Clock Preview" else "Race Telemetry",
-                        color = if (t.previewModeActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = RaceFormatters.formatDurationHms(t.effectiveElapsedSeconds),
-                        style = MilepostTextStyles.ClockLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                            text = "Wave ${RaceFormatters.formatClockTime(bundle.raceStartEpochMillis)} · Est. ${RaceFormatters.formatDistanceValue(t.estimatedDistanceKm, bundle.plan.useMiles)} / ${RaceFormatters.formatDistanceValue(bundle.plan.totalDistanceKm, bundle.plan.useMiles)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            if (bundle.isFinished && !t.previewModeActive) {
+                EditorialSectionKicker("Race finished")
+                val finish = bundle.confirmedFinish
+                if (finish != null) {
+                    Text("Finish sighting · " + RaceFormatters.formatDurationHms(finish))
+                } else {
+                    Text("Finish time unknown", style = MaterialTheme.typography.titleLarge)
+                    val last = bundle.splits.filterNot { it.id in bundle.pendingSplitIds }.maxByOrNull { it.elapsedSeconds }
+                    if (last != null) {
+                        Text("Last sighting · " + RaceFormatters.formatDistance(last.distanceKm, bundle.plan.useMiles) +
+                            " · " + RaceFormatters.formatDurationHms(last.elapsedSeconds))
+                    }
                 }
-
-                // Pace Delta Stamp
-                Surface(
-                    color = when {
-                        t.paceDeltaSecPerKm <= 2 -> MaterialTheme.colorScheme.secondaryContainer
-                        t.paceDeltaSecPerKm <= 15 -> MaterialTheme.colorScheme.tertiaryContainer
-                        else -> MaterialTheme.colorScheme.errorContainer
-                    },
-                    shape = RoundedCornerShape(12.dp)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        EditorialSectionKicker(
+                            text = if (t.previewModeActive) "Dry-Run Clock Preview" else "Race Telemetry",
+                            color = if (t.previewModeActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                        )
                         Text(
-                            text = RaceFormatters.formatPace(t.projectedPaceSecPerKm, bundle.plan.useMiles),
-                            style = MilepostTextStyles.TelemetryMedium,
+                            text = RaceFormatters.formatDurationHms(t.effectiveElapsedSeconds),
+                            style = MilepostTextStyles.ClockLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = RaceFormatters.formatPaceDelta(t.paceDeltaSecPerKm, bundle.plan.useMiles),
-                            style = MilepostTextStyles.TelemetrySmall,
+                            text = (if (bundle.plan.startTimeCorrected) "Corrected start " else if (bundle.plan.startTimeSetBySplit || bundle.provisionalStart) "Inferred start " else "Wave ") + "${RaceFormatters.formatClockTime(bundle.raceStartEpochMillis)} · Est. ${RaceFormatters.formatDistanceValue(t.estimatedDistanceKm, bundle.plan.useMiles)} / ${RaceFormatters.formatDistanceValue(bundle.plan.totalDistanceKm, bundle.plan.useMiles)}",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-            }
 
-            if (t.nextSpot != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    // Pace Delta Stamp
+                    Surface(
+                        color = when {
+                            t.paceDeltaSecPerKm <= 2 -> MaterialTheme.colorScheme.secondaryContainer
+                            t.paceDeltaSecPerKm <= 15 -> MaterialTheme.colorScheme.tertiaryContainer
+                            else -> MaterialTheme.colorScheme.errorContainer
+                        },
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("NEXT VIEWING WINDOW", style = MilepostTextStyles.EditorialKicker, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(t.nextSpot.spot.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
                             Text(
-                                text = RaceFormatters.formatClockTime(t.nextSpot.runnerEtaEpochMillis),
+                                text = RaceFormatters.formatPace(t.projectedPaceSecPerKm, bundle.plan.useMiles),
                                 style = MilepostTextStyles.TelemetryMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "in ${t.minutesUntilNextSpot ?: 0} min",
+                                text = RaceFormatters.formatPaceDelta(t.paceDeltaSecPerKm, bundle.plan.useMiles),
                                 style = MilepostTextStyles.TelemetrySmall,
-                                color = MaterialTheme.colorScheme.secondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+
+                if (t.nextSpot != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("NEXT VIEWING WINDOW", style = MilepostTextStyles.EditorialKicker, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(t.nextSpot.spot.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = RaceFormatters.formatClockTime(t.nextSpot.runnerEtaEpochMillis),
+                                    style = MilepostTextStyles.TelemetryMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "in ${t.minutesUntilNextSpot ?: 0} min",
+                                    style = MilepostTextStyles.TelemetrySmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // Dry-Run Preview Scrubber when Planned
-            if (status == RaceStatus.PLANNED) {
+            if (status == RaceStatus.PLANNED || t.previewModeActive) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1255,7 +1297,7 @@ private fun LiveTelemetryHeaderCard(
                         )
                         if (t.previewModeActive) {
                             TextButton(onClick = { onScrubPreview(null) }) {
-                                Text("Reset", style = MaterialTheme.typography.labelMedium)
+                                Text("Exit Dry-Run", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -1269,7 +1311,9 @@ private fun LiveTelemetryHeaderCard(
             }
 
             // Primary Race-Day Action Row
-            if (!bundle.isFinished) {
+            if (t.previewModeActive) {
+                Text("Read-only rehearsal. Your crew won’t see this preview.")
+            } else if (!bundle.isFinished) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1372,7 +1416,7 @@ private fun FullMapTabPane(
         EditorialCourseMap(
             routePoints = bundle.routePoints,
             spots = mapPins,
-            runnerPosition = bundle.telemetry.runnerPosition,
+            runnerPosition = bundle.telemetry.runnerPosition.takeUnless { bundle.isFinished },
             selectedSpotId = activeSpot?.spot?.id,
             interactive = true,
             allowUnzoomedPan = true,

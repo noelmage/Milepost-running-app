@@ -14,6 +14,7 @@ import {
   computeProjectedPaceSecPerKm,
   computeSchedule,
   finishedSeconds,
+  manualObservationMillis,
   computeTelemetry,
   mergeRaceSplits,
   optimizeSpots,
@@ -74,12 +75,23 @@ interface FixtureFile {
   cases: FixtureCase[];
 }
 
+it('uses the sighting time for late entries and never timestamps a future sighting', () => {
+  const start = 1_800_000_000_000;
+  const now = start + 3_600_000;
+  expect(manualObservationMillis(start, 3000, now)).toBe(now - 600_000);
+  expect(manualObservationMillis(null, 3000, now)).toBe(now);
+  expect(manualObservationMillis(start, 3700, now)).toBe(now);
+});
+
 it('freezes the race clock at the same time as Android', () => {
   const csv = fs.readFileSync(path.resolve(__dirname, '../../../shared/finished-race.csv'), 'utf8');
   for (const line of csv.trim().split(/\r?\n/).slice(1)) {
-    const [distance, pace, times, expected] = line.split(',');
-    const splits = times ? times.split(' ').map(t => ({ elapsedSeconds: Number(t) })) : [];
-    expect(finishedSeconds(Number(distance), Number(pace), splits)).toBe(Number(expected));
+    const [distance, times, expected] = line.split(',');
+    const splits = times ? times.split(' ').map(t => {
+      const [distanceKm, elapsedSeconds] = t.split(':').map(Number);
+      return { distanceKm, elapsedSeconds };
+    }) : [];
+    expect(finishedSeconds(Number(distance), splits)).toBe(expected ? Number(expected) : null);
   }
 });
 

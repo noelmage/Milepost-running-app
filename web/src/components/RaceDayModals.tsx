@@ -57,6 +57,7 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, subtitle, onClose, child
 /* ── Log Split Modal ── */
 interface LogSplitModalProps {
   plan: CheerPlan;
+  clockKnown: boolean;
   defaultElapsedSeconds: number;
   defaultDistanceKm: number;
   onClose: () => void;
@@ -65,6 +66,7 @@ interface LogSplitModalProps {
 
 export const LogSplitModal: React.FC<LogSplitModalProps> = ({
   plan,
+  clockKnown,
   defaultElapsedSeconds,
   defaultDistanceKm,
   onClose,
@@ -73,6 +75,7 @@ export const LogSplitModal: React.FC<LogSplitModalProps> = ({
   const initialDist = plan.useMiles
     ? (defaultDistanceKm / KM_PER_MILE).toFixed(1)
     : defaultDistanceKm.toFixed(1);
+  const [atFinish, setAtFinish] = useState(false);
   const [distInput, setDistInput] = useState(initialDist);
   const [hours, setHours] = useState(String(Math.floor(defaultElapsedSeconds / 3600)));
   const [minutes, setMinutes] = useState(
@@ -89,7 +92,7 @@ export const LogSplitModal: React.FC<LogSplitModalProps> = ({
       setError('Enter a valid positive distance.');
       return;
     }
-    const distanceKm = plan.useMiles ? rawDist * KM_PER_MILE : rawDist;
+    const distanceKm = atFinish ? plan.totalDistanceKm : plan.useMiles ? rawDist * KM_PER_MILE : rawDist;
     if (distanceKm > plan.totalDistanceKm + 2) {
       setError('Distance exceeds race length.');
       return;
@@ -124,9 +127,17 @@ export const LogSplitModal: React.FC<LogSplitModalProps> = ({
             step="0.1"
             min="0.1"
             value={distInput}
-            onChange={(e) => setDistInput(e.target.value)}
+            onChange={(e) => { setAtFinish(false); setDistInput(e.target.value); }}
             className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-base font-semibold text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
           />
+          <button type="button" aria-pressed={atFinish}
+            className="mt-1 min-h-[40px] text-sm font-semibold text-[var(--primary)]"
+            onClick={() => {
+              setAtFinish(true);
+              setDistInput((plan.totalDistanceKm / (plan.useMiles ? KM_PER_MILE : 1)).toFixed(1));
+            }}>
+            {atFinish ? 'Finish line selected' : 'Use finish line'}
+          </button>
         </div>
 
         <div>
@@ -166,7 +177,9 @@ export const LogSplitModal: React.FC<LogSplitModalProps> = ({
             />
           </div>
           <p className="mt-1 text-[11px] text-[var(--subtle)]">
-            Current race clock: {formatDurationHms(defaultElapsedSeconds)}
+            {clockKnown
+              ? <>Enter elapsed time at the sighting. The clock read {formatDurationHms(defaultElapsedSeconds)} when you opened this form. Later times use the save time.</>
+              : 'Saving records a sighting now and infers the start from the elapsed time.'}
           </p>
         </div>
 
@@ -537,6 +550,7 @@ interface EditPlanDetailsModalProps {
   isOrganizer: boolean;
   currentRoutePointCount?: number;
   onClose: () => void;
+  onCorrectStart: (expected: number, corrected: number) => Promise<void>;
   onReplaceCourseRoute?: (course: ParsedRouteCourse) => Promise<void>;
   onSave: (args: {
     raceName: string;
@@ -573,6 +587,7 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
   isOrganizer,
   currentRoutePointCount = 0,
   onClose,
+  onCorrectStart,
   onReplaceCourseRoute,
   onSave,
 }) => {
@@ -585,6 +600,8 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
     : plan.targetPaceSecPerKm;
   const [paceMin, setPaceMin] = useState(String(Math.floor(initialUnitSec / 60)));
   const [paceSec, setPaceSec] = useState(String(initialUnitSec % 60).padStart(2, '0'));
+  const [expectedStart] = useState(plan.waveStartEpochMillis);
+  const canCorrect = plan.startTimeSetBySplit && isOrganizer && plan.raceStatus === 'LIVE';
   const [waveLocal, setWaveLocal] = useState(toDatetimeLocalValue(plan.waveStartEpochMillis));
   const [useFinishTimeInput, setUseFinishTimeInput] = useState(false);
 
@@ -632,7 +649,8 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
     }
   };
 
-  const parsedWaveMs = plan.startTimeSetBySplit
+  const correctionPending = canCorrect && waveLocal !== toDatetimeLocalValue(expectedStart);
+  const parsedWaveMs = plan.startTimeSetBySplit && !correctionPending
     ? plan.waveStartEpochMillis
     : new Date(waveLocal).getTime();
   const activeStartMs =
@@ -710,6 +728,7 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
       }
     }
 
+    if (correctionPending) return;
     let waveStartEpochMillis: number | null = null;
     if (!plan.startTimeSetBySplit) {
       const parsed = new Date(waveLocal).getTime();
@@ -808,14 +827,29 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
           <input
             type="datetime-local"
             value={waveLocal}
-            disabled={plan.startTimeSetBySplit}
+            disabled={plan.startTimeSetBySplit && !canCorrect}
             onChange={(e) => setWaveLocal(e.target.value)}
             className="font-mono-num w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-sm text-[var(--foreground)] disabled:opacity-55"
           />
           {plan.startTimeSetBySplit ? (
             <p className="mt-1 text-[11px] text-[var(--muted)]">
-              Start time was automatically anchored by the first confirmed runner split and is
-              locked to protect crew ETA consistency.
+              {plan.startTimeCorrected ? 'Start corrected by organizer.' : 'Start inferred from first sighting.'}
+              {canCorrect && ' Save clock corrections separately. Existing split records stay unchanged.'}
+              {correctionPending && (
+                <button type="button" disabled={busy || !Number.isFinite(parsedWaveMs)}
+                  className="block py-3 text-sm font-bold text-[var(--primary)]"
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onCorrectStart(expectedStart, parsedWaveMs);
+                      onClose();
+                    } catch (err) {
+                      setError((err as Error).message || 'Could not correct the race clock.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}>Save clock only</button>
+              )}
             </p>
           ) : null}
         </div>
@@ -1041,7 +1075,7 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
             type="submit"
             disabled={
               busy ||
-              (!isOrganizer && plan.startTimeSetBySplit) ||
+              correctionPending || (!isOrganizer && plan.startTimeSetBySplit) ||
               (isOrganizer && useFinishTimeInput && (!finishCalc || !finishCalc.valid))
             }
             className="min-h-[46px] flex-1 rounded-2xl bg-[var(--primary)] px-4 text-sm font-semibold text-white hover:bg-[var(--primary-dark)] disabled:opacity-50"

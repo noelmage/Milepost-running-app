@@ -1,3 +1,4 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { SplitCheckIn } from '../domain/models';
 
 export type SplitSyncState = 'WAITING' | 'SENT' | 'REJECTED';
@@ -16,7 +17,7 @@ export interface PendingSplit {
 
 export interface StorageAdapter {
   getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
 }
 
 const DEFAULT_STORAGE_KEY = 'milepost_pending_splits_v1';
@@ -42,88 +43,124 @@ export function pendingSplitToCheckIn(pending: PendingSplit): SplitCheckIn {
   };
 }
 
+type Change = (items: Map<string, PendingSplit>) => void;
+
+interface SplitDatabase extends DBSchema {
+  splits: { key: string; value: PendingSplit };
+  migrated: { key: string; value: boolean };
+}
+
+function parseLegacy(raw: string): PendingSplit[] {
+  const items = JSON.parse(raw);
+  if (!Array.isArray(items) || !items.every(item =>
+    item && typeof item.id === 'string' && typeof item.userId === 'string' &&
+    typeof item.planId === 'string' && Number.isFinite(item.distanceKm) &&
+    Number.isFinite(item.elapsedSeconds) && Number.isFinite(item.observedAtEpochMillis) &&
+    ['WAITING', 'SENT', 'REJECTED'].includes(item.state)
+  )) throw new Error('Invalid split queue');
+  return items;
+}
+
 export class PendingSplitQueue {
-  private readonly storage: StorageAdapter | null;
-  private readonly storageKey: string;
   private items: PendingSplit[] = [];
   private listeners = new Set<(items: PendingSplit[]) => void>();
+  private channel?: BroadcastChannel;
   private sending = false;
-  private readFailed = false;
-  private writeFailed = false;
+  private serial = Promise.resolve();
+  private unsaved: Change[] = [];
+  storageFailed = false;
 
-  get storageFailed(): boolean {
-    return this.readFailed || this.writeFailed;
-  }
+  constructor(private readonly legacy: StorageAdapter | null = typeof window === 'undefined' ? null : {
+    getItem: key => window.localStorage.getItem(key),
+    removeItem: key => window.localStorage.removeItem(key),
+  }) {}
 
-  constructor(storage?: StorageAdapter | null, storageKey = DEFAULT_STORAGE_KEY) {
-    this.storage =
-      storage !== undefined
-        ? storage
-        : typeof window !== 'undefined'
-          ? {
-              // Access to the property itself can throw in private browsing.
-              getItem: key => window.localStorage.getItem(key),
-              setItem: (key, value) => window.localStorage.setItem(key, value),
-            }
-          : null;
-    this.storageKey = storageKey;
-    this.items = this.load();
-  }
-
-  private load(): PendingSplit[] {
-    if (!this.storage) return [];
-    try {
-      const raw = this.storage.getItem(this.storageKey);
-      this.readFailed = false;
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) throw new Error('Invalid split queue');
-      return parsed.filter(
-        (item): item is PendingSplit =>
-          item &&
-          typeof item.id === 'string' &&
-          typeof item.userId === 'string' &&
-          typeof item.planId === 'string' &&
-          typeof item.distanceKm === 'number' &&
-          typeof item.elapsedSeconds === 'number' &&
-          typeof item.observedAtEpochMillis === 'number',
-      );
-    } catch {
-      this.readFailed = true;
-      return [];
-    }
-  }
-
-  retryStorage(): boolean {
-    this.persist();
-    return !this.storageFailed;
-  }
-
-  private persist(): void {
-    // Never overwrite an unread queue. Merge by stable ID when reads recover.
-    if (this.readFailed) {
-      const stored = this.load();
-      const ids = new Set(this.items.map(item => item.id));
-      this.items = [...stored.filter(item => !ids.has(item.id)), ...this.items];
-    }
-    this.writeFailed = true;
-    if (this.storage && !this.readFailed) {
+  // Serialize retries in this tab. IndexedDB serializes read/write transactions
+  // across tabs. Replay only individual changes, never a stale tab's snapshot.
+  private update(change?: Change): Promise<void> {
+    this.serial = this.serial.then(async () => {
+      if (change) this.unsaved.push(change);
+      let changed = false;
+      let db: IDBPDatabase<SplitDatabase> | undefined;
       try {
-        this.storage.setItem(this.storageKey, JSON.stringify(this.items));
-        this.writeFailed = false;
+        db = await openDB<SplitDatabase>('milepost-split-queue', 1, {
+          upgrade(database) {
+            database.createObjectStore('splits', { keyPath: 'id' });
+            database.createObjectStore('migrated');
+          },
+        });
+        const raw = this.legacy?.getItem(DEFAULT_STORAGE_KEY);
+        const legacy = raw ? parseLegacy(raw) : [];
+        const tx = db.transaction(['splits', 'migrated'], 'readwrite');
+        const store = tx.objectStore('splits');
+        const migrated = tx.objectStore('migrated');
+        try {
+          const original = new Map((await store.getAll()).map(item => [item.id, item]));
+          const next = new Map(original);
+          // Another tab can have read the old queue before we committed and
+          // removed it. A marker prevents it from restoring acknowledged splits.
+          for (const item of legacy) {
+            if (await migrated.get(item.id)) continue;
+            if (!next.has(item.id)) next.set(item.id, item);
+            await migrated.put(true, item.id);
+          }
+          for (const apply of this.unsaved) apply(next);
+          for (const [id, item] of next) {
+            if (original.get(id) === item) continue;
+            await store.put(item);
+            changed = true;
+          }
+          for (const id of original.keys()) {
+            if (next.has(id)) continue;
+            await store.delete(id);
+            changed = true;
+          }
+          await tx.done;
+          this.items = [...next.values()].sort((a, b) => a.observedAtEpochMillis - b.observedAtEpochMillis);
+          this.unsaved = [];
+          this.storageFailed = false;
+        } catch (error) {
+          try { tx.abort(); } catch { /* already aborted */ }
+          await tx.done.catch(() => undefined);
+          throw error;
+        }
+        if (raw && this.legacy?.getItem(DEFAULT_STORAGE_KEY) === raw) {
+          this.legacy.removeItem(DEFAULT_STORAGE_KEY);
+        }
       } catch {
-        // Keep the in-memory copy available for immediate sync and retry.
+        this.storageFailed = true;
+        changed = false;
+        const fallback = new Map(this.items.map(item => [item.id, item]));
+        change?.(fallback);
+        this.items = [...fallback.values()];
+      } finally {
+        db?.close();
       }
-    }
-    const snapshot = [...this.items];
-    this.listeners.forEach((fn) => fn(snapshot));
+      if (changed) this.channel?.postMessage('changed');
+      this.listeners.forEach(fn => fn([...this.items]));
+    });
+    return this.serial;
+  }
+
+  async retryStorage(): Promise<boolean> {
+    await this.update();
+    return !this.storageFailed;
   }
 
   subscribe(listener: (items: PendingSplit[]) => void): () => void {
     this.listeners.add(listener);
     listener([...this.items]);
+    if (!this.channel && typeof BroadcastChannel !== 'undefined') {
+      this.channel = new BroadcastChannel('milepost-split-queue');
+      this.channel.onmessage = () => { void this.update(); };
+    }
+    void this.update();
     return () => {
       this.listeners.delete(listener);
+      if (!this.listeners.size) {
+        this.channel?.close();
+        this.channel = undefined;
+      }
     };
   }
 
@@ -135,41 +172,30 @@ export class PendingSplitQueue {
     return this.items.filter((i) => i.userId === userId && i.planId === planId);
   }
 
-  add(split: Omit<PendingSplit, 'state'>): PendingSplit {
-    const entry: PendingSplit = { ...split, state: 'WAITING' };
-    this.items = [...this.items.filter((i) => i.id !== entry.id), entry];
-    this.persist();
-    return entry;
+  add(split: Omit<PendingSplit, 'state'>): Promise<void> {
+    return this.update(items => {
+      if (!items.has(split.id)) items.set(split.id, { ...split, state: 'WAITING' });
+    });
   }
 
-  setState(id: string, state: SplitSyncState, errorMessage?: string): void {
-    this.items = this.items.map((item) =>
-      item.id === id ? { ...item, state, errorMessage } : item,
-    );
-    this.persist();
+  setState(id: string, state: SplitSyncState, errorMessage?: string): Promise<void> {
+    return this.update(items => {
+      const item = items.get(id);
+      if (item) items.set(id, { ...item, state, errorMessage });
+    });
   }
 
-  remove(ids: Set<string> | string[]): void {
-    const idSet = ids instanceof Set ? ids : new Set(ids);
-    if (idSet.size === 0) return;
-    const next = this.items.filter((item) => !idSet.has(item.id));
-    if (next.length !== this.items.length) {
-      this.items = next;
-      this.persist();
-    }
+  remove(ids: string[]): Promise<void> {
+    return this.update(items => ids.forEach(id => items.delete(id)));
   }
 
-  /**
-   * Reconciles confirmed server splits against local queue, dropping any queued splits
-   * that are now echoed back by Firestore.
-   */
-  reconcileWithServer(planId: string, confirmedSplitIds: Set<string>): void {
-    const toRemove = this.items
-      .filter((item) => item.planId === planId && confirmedSplitIds.has(item.id))
-      .map((item) => item.id);
-    if (toRemove.length > 0) {
-      this.remove(toRemove);
-    }
+  reconcileWithServer(userId: string, planId: string, confirmed: Set<string>): Promise<void> {
+    return this.update(items => {
+      for (const id of confirmed) {
+        const item = items.get(id);
+        if (item?.userId === userId && item.planId === planId) items.delete(id);
+      }
+    });
   }
 
   /**
@@ -190,7 +216,8 @@ export class PendingSplitQueue {
     let rejectedCount = 0;
     let allProcessed = true;
 
-    try {
+    const flush = async () => {
+      await this.update();
       const waiting = this.items.filter(
         (item) => item.userId === userId && item.state === 'WAITING',
       );
@@ -202,9 +229,9 @@ export class PendingSplitQueue {
         try {
           const result = await send(split);
           if (result.removed) {
-            this.remove([split.id]);
+            await this.remove([split.id]);
           } else {
-            this.setState(split.id, 'SENT');
+            await this.setState(split.id, 'SENT');
             sentCount += 1;
           }
         } catch (err) {
@@ -219,7 +246,7 @@ export class PendingSplitQueue {
             code === 'permission-denied' ||
             code === 'invalid-argument'
           ) {
-            this.setState(split.id, 'REJECTED', msg);
+            await this.setState(split.id, 'REJECTED', msg);
             rejectedCount += 1;
           } else {
             // Transient network/unavailable error: keep WAITING for next foreground/online flush
@@ -229,6 +256,11 @@ export class PendingSplitQueue {
         }
       }
       return { allProcessed, sentCount, rejectedCount };
+    };
+    try {
+      return typeof navigator !== 'undefined' && navigator.locks
+        ? await navigator.locks.request('milepost-sync-' + userId, flush)
+        : await flush();
     } finally {
       this.sending = false;
     }

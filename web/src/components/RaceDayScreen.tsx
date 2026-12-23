@@ -75,6 +75,7 @@ import { countStalePins, snapPointToRoute } from '../domain/addressImport';
 import {
   computeSchedule,
   finishedSeconds,
+  manualObservationMillis,
   computeTelemetry,
   interpolatePointAtKm,
   mergeOptimizedCheerStops,
@@ -113,7 +114,7 @@ interface RaceDayScreenProps {
     elapsedSeconds: number;
     note: string;
     observedAtEpochMillis: number;
-  }) => boolean;
+  }) => Promise<boolean>;
   onRemovePendingSplit: (splitId: string) => void;
   onReconcileSplits: (planId: string, confirmedIds: Set<string>) => void;
   onSyncNow: () => Promise<void>;
@@ -261,11 +262,11 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
     if (!plan) return 0;
     if (previewActive) return previewSeconds;
     if (plan.raceStatus === 'FINISHED') {
-      return finishedSeconds(plan.totalDistanceKm, plan.targetPaceSecPerKm, mergedSplits);
+      return finishedSeconds(plan.totalDistanceKm, serverSplits) ?? 0;
     }
     if (plan.raceStatus === 'PLANNED' && provisionalStart === null) return 0;
     return Math.max(0, Math.trunc((nowMillis - (provisionalStart ?? plan.waveStartEpochMillis)) / 1000));
-  }, [nowMillis, plan, previewActive, previewSeconds, mergedSplits, provisionalStart]);
+  }, [nowMillis, plan, previewActive, previewSeconds, serverSplits, provisionalStart]);
 
   const schedule = useMemo(() => {
     if (!projectionPlan) return [];
@@ -387,6 +388,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   );
 
   const handleStartGun = async () => {
+    if (previewActive) return;
     try {
       await repo.updateRaceStatus(plan.id, 'LIVE', Date.now());
       setPreviewActive(false);
@@ -397,6 +399,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   };
 
   const handleFinishRace = async () => {
+    if (previewActive) return;
     try {
       await repo.updateRaceStatus(plan.id, 'FINISHED');
       showToast('Race marked as finished!');
@@ -406,6 +409,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   };
 
   const handleReopenRace = async () => {
+    if (previewActive) return;
     try {
       await repo.updateRaceStatus(plan.id, 'LIVE');
       showToast('Race reopened — live clock resumed.');
@@ -414,13 +418,14 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
     }
   };
 
-  const handleJustPassedSpot = (item: ComputedSpotSchedule) => {
+  const handleJustPassedSpot = async (item: ComputedSpotSchedule) => {
+    if (previewActive) return;
     const observedAt = Date.now();
     const elapsed =
       plan.raceStatus === 'PLANNED' && provisionalStart === null
         ? Math.max(1, Math.round(item.spot.distanceKm * telemetry.projectedPaceSecPerKm))
         : Math.max(1, Math.trunc((observedAt - (provisionalStart ?? plan.waveStartEpochMillis)) / 1000));
-    const persisted = onQueueSplit({
+    const persisted = await onQueueSplit({
       planId: plan.id,
       distanceKm: item.spot.distanceKm,
       elapsedSeconds: elapsed,
@@ -703,7 +708,28 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   const selectedSchedule = schedule.find((s) => s.spot.id === selectedSpotId) ?? null;
 
   /* ── Shared Telemetry Card ── */
-  const telemetryCard = (
+  const finished = plan.raceStatus === 'FINISHED' && !previewActive;
+  const result = finished ? finishedSeconds(plan.totalDistanceKm, serverSplits) : null;
+  const lastConfirmed = finished
+    ? [...serverSplits].sort((a, b) => b.elapsedSeconds - a.elapsedSeconds)[0]
+    : null;
+  const telemetryCard = finished ? (
+    <section className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-semibold">Race finished</h2>
+      <p className="mt-1 text-xl font-bold">
+        {result === null ? 'Finish time unknown' : 'Finish sighting · ' + formatDurationHms(result)}
+      </p>
+      {result === null && lastConfirmed && (
+        <p className="mt-1 text-sm">
+          Last sighting · {formatDistance(lastConfirmed.distanceKm, plan.useMiles)} · {formatDurationHms(lastConfirmed.elapsedSeconds)}
+        </p>
+      )}
+      <button type="button" onClick={handleReopenRace}
+        className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--primary)] px-4 text-sm font-semibold text-[var(--primary)]">
+        <RotateCcw className="h-4 w-4" /> Reopen Race
+      </button>
+    </section>
+  ) : (
     <section className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-xs sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -729,6 +755,9 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
 
           <div className="font-mono-num mt-1.5 text-3xl font-bold tracking-tight text-[var(--foreground)] sm:text-4xl">
             {formatDurationHms(telemetry.effectiveElapsedSeconds)}
+            {(plan.startTimeSetBySplit || provisionalStart !== null) && (
+              <div className="text-xs font-medium">{plan.startTimeCorrected ? 'Start corrected by organizer' : 'Start inferred from first sighting'}</div>
+            )}
           </div>
         </div>
 
@@ -771,8 +800,8 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
         </div>
       ) : null}
 
-      {/* Primary Race-Day Actions */}
-      <div className="mt-4 flex flex-wrap gap-2">
+      {/* Only the timeline and map are interactive during rehearsal. */}
+      {!previewActive && <div className="mt-4 flex flex-wrap gap-2">
         <button
           type="button"
           disabled={plan.raceStatus === 'FINISHED'}
@@ -802,34 +831,16 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
             Finish Race
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={handleReopenRace}
-            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[var(--primary)] bg-[var(--primary-container)] px-3.5 py-2 text-xs font-semibold text-[var(--on-primary-container)] hover:opacity-90 sm:text-sm"
-          >
-            <RotateCcw className="h-4 w-4" />
-            Reopen Race
-          </button>
+          null
         )}
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!previewActive) {
-              setPreviewSeconds(effectiveElapsedSeconds);
-            }
-            setPreviewActive((v) => !v);
-          }}
-          className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-            previewActive
-              ? 'border-[var(--accent)] bg-[var(--accent-container)] text-[var(--on-accent-container)]'
-              : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted)]'
-          }`}
-        >
-          <Compass className="h-4 w-4" />
-          {previewActive ? 'Exit Dry-Run' : 'Dry-Run'}
+        <button type="button" onClick={() => {
+          setPreviewSeconds(effectiveElapsedSeconds);
+          setPreviewActive(true);
+        }} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold">
+          <Compass className="h-4 w-4" /> Dry-Run
         </button>
-      </div>
+      </div>}
 
       {/* Dry-Run Timeline Scrubber */}
       {previewActive ? (
@@ -840,6 +851,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           </div>
           <input
             type="range"
+            aria-label="Rehearsal elapsed time"
             min={0}
             max={maxScrubSeconds}
             step={60}
@@ -853,6 +865,38 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   );
 
   /* ── Itinerary List Pane ── */
+  // Keep rehearsal outside the live action tree, including dialogs and crew edits.
+  if (previewActive) {
+    return (
+      <main className="safe-top safe-bottom mx-auto max-w-3xl space-y-4 p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display text-xl font-bold">{plan.raceName}</h1>
+            <p className="text-sm">Read-only rehearsal. Your crew won't see this preview.</p>
+          </div>
+          <button type="button" autoFocus onClick={() => setPreviewActive(false)}
+            className="min-h-12 shrink-0 rounded-xl bg-[var(--primary)] px-4 font-semibold text-white">
+            Exit Dry-Run
+          </button>
+        </div>
+        {storageFailed && <p role="alert">Device storage unavailable. Exit rehearsal to retry before closing this tab.</p>}
+        {telemetryCard}
+        <CourseMap routePoints={routePoints} schedule={schedule} runnerPosition={telemetry.runnerPosition}
+          useMiles={plan.useMiles} selectedSpotId={selectedSpotId} onSelectSpot={setSelectedSpotId}
+          className="h-[38vh] min-h-[240px]" />
+        <ol className="space-y-2">
+          {schedule.map(item => (
+            <li key={item.spot.id} className="rounded-xl bg-[var(--surface)] p-3">
+              <strong>{item.spot.name}</strong>
+              <p>{formatClockTime(item.runnerEtaEpochMillis)} · {item.isSkippedByMe ? 'Skipped' :
+                item.passedByRunner ? 'Passed' : item.spot.id === telemetry.nextSpot?.spot.id ? 'Next stop' : 'Upcoming'}</p>
+            </li>
+          ))}
+        </ol>
+      </main>
+    );
+  }
+
   const itineraryPane = (
     <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2153,7 +2197,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
               <CourseMap
                 routePoints={routePoints}
                 schedule={schedule}
-                runnerPosition={telemetry.runnerPosition}
+                runnerPosition={finished ? null : telemetry.runnerPosition}
                 useMiles={plan.useMiles}
                 selectedSpotId={selectedSpotId}
                 onSelectSpot={setSelectedSpotId}
@@ -2241,16 +2285,21 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
       {logSplitOpen ? (
         <LogSplitModal
           plan={plan}
+          clockKnown={plan.raceStatus === 'LIVE' || provisionalStart !== null}
           defaultElapsedSeconds={Math.min(43200, Math.max(1, effectiveElapsedSeconds || 60))}
           defaultDistanceKm={Math.max(1.0, telemetry.estimatedDistanceKm)}
           onClose={() => setLogSplitOpen(false)}
-          onSubmit={({ distanceKm, elapsedSeconds, note }) => {
-            const persisted = onQueueSplit({
+          onSubmit={async ({ distanceKm, elapsedSeconds, note }) => {
+            if (previewActive) return;
+            const persisted = await onQueueSplit({
               planId: plan.id,
               distanceKm,
               elapsedSeconds,
               note,
-              observedAtEpochMillis: Date.now(),
+              observedAtEpochMillis: manualObservationMillis(
+                plan.raceStatus === 'LIVE' ? plan.waveStartEpochMillis : provisionalStart,
+                elapsedSeconds, Date.now(),
+              ),
             });
             if (!persisted) return;
             showToast(
@@ -2475,6 +2524,11 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
 
       {editOpen ? (
         <EditPlanDetailsModal
+          onCorrectStart={async (expected, corrected) => {
+            if (previewActive) return;
+            await repo.correctInferredStart(plan.id, expected, corrected);
+            showToast('Race clock corrected. Existing split records are unchanged.');
+          }}
           plan={plan}
           isOrganizer={isOrganizer}
           currentRoutePointCount={routePoints.length}

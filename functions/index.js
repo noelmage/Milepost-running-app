@@ -41,6 +41,7 @@ function milepostCallable(handler) {
 
 exports.createCheerPlan = milepostCallable(handlers.createCheerPlan);
 exports.joinCheerPlan = milepostCallable(handlers.joinCheerPlan);
+exports.correctInferredStart = milepostCallable(handlers.correctInferredStart);
 exports.rotateCrewCode = milepostCallable(handlers.rotateCrewCode);
 exports.removeCrewMember = milepostCallable(handlers.removeCrewMember);
 exports.logSplitCheckIn = milepostCallable(handlers.logSplitCheckIn);

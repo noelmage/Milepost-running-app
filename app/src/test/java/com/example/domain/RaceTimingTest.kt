@@ -9,10 +9,20 @@ class RaceTimingTest {
     @Test fun finishedClockMatchesWeb() {
         val file = listOf(File("../shared/finished-race.csv"), File("shared/finished-race.csv")).first { it.exists() }
         file.readLines().drop(1).forEach { row ->
-            val (km, pace, times, expected) = row.split(',')
-            val splits = times.split(' ').mapNotNull { it.toIntOrNull() }
-            assertEquals(expected.toInt(), RaceTiming.finishedSeconds(splits, km.toDouble(), pace.toInt()))
+            val (km, times, expected) = row.split(',')
+            val splits = times.split(' ').filter { it.isNotEmpty() }.map {
+                it.substringBefore(':').toDouble() to it.substringAfter(':').toInt()
+            }
+            assertEquals(expected.toIntOrNull(), RaceTiming.finishedSeconds(km.toDouble(), splits))
         }
+    }
+
+    @Test fun backdatesManualSightingsOnlyWhenTheClockIsKnown() {
+        val start = 1_800_000_000_000L
+        val now = start + 3_600_000L
+        assertEquals(now - 600_000L, RaceTiming.manualObservationMillis(start, 3000, now))
+        assertEquals(now, RaceTiming.manualObservationMillis(null, 3000, now))
+        assertEquals(now, RaceTiming.manualObservationMillis(start, 3700, now))
     }
 
     @Test fun preservesManualTimes() {

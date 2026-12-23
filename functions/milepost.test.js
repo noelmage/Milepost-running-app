@@ -217,6 +217,29 @@ test("split identity comes from Auth, and the request ID prevents duplicate writ
     { code: "failed-precondition" });
 });
 
+test("only the organizer can correct a live inferred clock without overwriting concurrent changes", async () => {
+  const { documents, handlers, advance } = setup();
+  const path = "cheerPlans/plan-one";
+  const now = 1_800_000_000_000;
+  advance(now);
+  const data = { planId: "plan-one", expectedStart: now - 3600000, correctedStart: now - 3700000 };
+  const plan = { ownerId: "organizer", raceStatus: "LIVE", waveStartEpochMillis: data.expectedStart,
+    raceDateEpochMillis: now - 7200000, startTimeSetBySplit: true };
+  const correct = (uid, overrides) => handlers.correctInferredStart(call(uid, { ...data, ...overrides }));
+  for (const overrides of [{ raceStatus: "FINISHED" }, { startTimeSetBySplit: false }]) {
+    documents.set(path, { ...plan, ...overrides });
+    await assert.rejects(correct("organizer"), { code: "failed-precondition" });
+  }
+  documents.set(path, plan);
+  await assert.rejects(correct(null), { code: "unauthenticated" });
+  await assert.rejects(correct("supporter"), { code: "not-found" });
+  await assert.rejects(correct("organizer", { correctedStart: now + 1 }), { code: "invalid-argument" });
+  await correct("organizer");
+  await assert.rejects(correct("organizer"), { code: "failed-precondition" });
+  assert.deepEqual(documents.get(path), { ...plan, waveStartEpochMillis: data.correctedStart,
+    startTimeCorrected: true, updatedAt: now });
+});
+
 test("the first split starts a planned race and subsequent splits preserve its start", async () => {
   const { documents, handlers, advance } = setup();
   const planPath = "cheerPlans/plan-one";

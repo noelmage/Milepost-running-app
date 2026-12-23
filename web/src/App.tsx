@@ -213,7 +213,7 @@ const Milepost: React.FC = () => {
   }, [flushPendingSplits, repo, user]);
 
   const handleQueueSplit = useCallback(
-    (args: {
+    async (args: {
       planId: string;
       distanceKm: number;
       elapsedSeconds: number;
@@ -221,7 +221,7 @@ const Milepost: React.FC = () => {
       observedAtEpochMillis: number;
     }) => {
       if (!userRef.current) return false;
-      queueRef.current!.add({
+      await queueRef.current!.add({
         id: createPendingSplitId(),
         userId: userRef.current.uid,
         planId: args.planId,
@@ -241,7 +241,7 @@ const Milepost: React.FC = () => {
   }, []);
 
   const handleReconcileSplits = useCallback((planId: string, confirmedIds: Set<string>) => {
-    queueRef.current!.reconcileWithServer(planId, confirmedIds);
+    if (userRef.current) void queueRef.current!.reconcileWithServer(userRef.current.uid, planId, confirmedIds);
   }, []);
 
   const handleSignIn = async () => {
@@ -310,8 +310,8 @@ const Milepost: React.FC = () => {
         isOnline={isOnline}
         pendingSplits={pendingSplits}
         storageFailed={queueRef.current.storageFailed}
-        onRetryStorage={() => {
-          if (queueRef.current!.retryStorage()) void flushPendingSplits();
+        onRetryStorage={async () => {
+          if (await queueRef.current!.retryStorage()) void flushPendingSplits();
         }}
         onQueueSplit={handleQueueSplit}
         onRemovePendingSplit={handleRemovePendingSplit}
