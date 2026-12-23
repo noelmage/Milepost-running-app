@@ -40,7 +40,10 @@ jobs:
       - name: Build production web app
         run: npm run build
 
+      # The hosted Ubuntu runner has Chrome's system libraries. Avoid an apt
+      # upgrade and download only the pinned headless browser used by the tests.
+      - name: Install Chromium headless shell
+        run: npx playwright install --only-shell chromium
+
       - name: Run browser regressions
-        run: |
-          npx playwright install --with-deps chromium
-          npm run test:browser
+        run: npm run test:browser
