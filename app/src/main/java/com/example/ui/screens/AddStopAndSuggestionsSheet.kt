@@ -133,9 +133,9 @@ fun SuggestedSpotsPickerContent(
     suggestions: List<SuggestedSpotOption>,
     useMiles: Boolean,
     allowToggleRemoval: Boolean,
-    canRemoveMore: Boolean = true,
     onActionSpot: (CandidateSpot) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    canRemoveMore: Boolean = true
 ) {
     var selectedFilter by remember { mutableStateOf<SpotDifficulty?>(null) }
 

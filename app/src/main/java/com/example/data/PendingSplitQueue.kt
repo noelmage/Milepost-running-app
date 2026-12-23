@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.work.Constraints
@@ -103,16 +104,19 @@ internal class PendingSplitQueue(private val preferences: SharedPreferences) {
                             .put("observedAtEpochMillis", split.observedAtEpochMillis)
                             .put("state", split.state.name))
                     }
-                    // Publish only after a successful disk write. KTX edit discards commit's result.
-                    val editor = preferences.edit()
-                    editor.putString("splits", array.toString())
-                    check(editor.commit()) {
-                        "Could not save the split on this phone."
-                    }
+                    persist(array.toString())
                     state.value = next
                 }
             }
         }
+
+    // KTX edit discards commit's result. Only publish the new queue after a confirmed write.
+    @SuppressLint("UseKtx")
+    private fun persist(json: String) {
+        val editor = preferences.edit()
+        editor.putString("splits", json)
+        check(editor.commit()) { "Could not save the split on this phone." }
+    }
 
     private fun read(): List<PendingSplit> {
         val raw = preferences.getString("splits", "[]") ?: return emptyList()

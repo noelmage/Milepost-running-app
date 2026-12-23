@@ -72,9 +72,9 @@ fun suggestBreakStartEpochMillis(
 fun BreakMeetupTimeCard(
     timeEpochMillis: Long,
     stayMinutes: Int,
-    helperText: String? = null,
     onTimeChanged: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    helperText: String? = null
 ) {
     var showClockPicker by remember { mutableStateOf(false) }
 

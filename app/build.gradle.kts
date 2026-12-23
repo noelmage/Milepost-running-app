@@ -8,8 +8,10 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-// These configurations are used by AGP's device test runner.
-configurations.matching { it.name.startsWith("_internal-unified-test-platform-") }.configureEach {
+// AGP resolves lint and the device test runner separately from the plugin classpath.
+configurations.matching {
+  it.name == "androidLintTool" || it.name.startsWith("_internal-unified-test-platform-")
+}.configureEach {
   withDependencies {
     add(project.dependencies.platform("io.netty:netty-bom:4.1.137.Final"))
     add(project.dependencies.platform("org.bouncycastle:bc-jdk18on-bom:1.85"))
@@ -17,7 +19,6 @@ configurations.matching { it.name.startsWith("_internal-unified-test-platform-")
   dependencyConstraints.add(
     project.dependencies.constraints.create("com.google.guava:guava:33.8.0-jre")
   )
-  // The device test runner also resolves SDK tooling outside the plugin classpath.
   dependencyConstraints.add(
     project.dependencies.constraints.create("org.apache.httpcomponents:httpclient:4.5.14")
   )
