@@ -25,8 +25,18 @@ const repo = {
     window.deliverPlan = cb;
     return emit({ ...plan, id })(id, cb);
   },
-  subscribeSpots: emit(spots),
+  subscribeSpots(id, cb) {
+    window.setStops = cb;
+    return emit(spots)(id, cb);
+  },
+  async updateMyCrewStatus(values) {
+    window.setMember({ ...member, ...values });
+  },
+  async toggleSkipSpot(_planId, spotId, skip) {
+    window.setMember({ ...member, skippedSpotIds: skip ? [spotId] : [] });
+  },
   subscribeSplits(_id, cb) {
+    window.setSplits = cb;
     window.finish = splits => {
       cb(splits);
       window.deliverPlan({ ...plan, id: _id, raceStatus: 'FINISHED' });
@@ -39,6 +49,21 @@ const repo = {
   },
   subscribeCrew(_id, cb) {
     cb([member]);
+    window.setMember = current => cb([
+      current,
+      { ...member, id: 'a', assignedSpotId: 'bridge', status: 'AT_SPOT', displayName: 'Alex' },
+      { ...member, id: 'b', assignedSpotId: 'bridge', status: 'EN_ROUTE', displayName: 'Bailey' },
+      { ...member, id: 'c', skippedSpotIds: ['bridge'], displayName: 'Cam' },
+    ]);
+    window.cardScenario = raceStatus => {
+      window.deliverPlan({ ...plan, id: _id, raceStatus });
+      window.setMember(member);
+      window.setSplits([]);
+      window.setStops([
+        { ...spots[0], orderIndex: 0, name: 'Blue Bridge', distanceKm: 12, id: 'bridge' },
+        { ...spots[1], orderIndex: 1, name: 'Station', distanceKm: 20, id: 'station' },
+      ]);
+    };
     window.refreshCrew = () => cb([
       { ...member }, { ...member, id: 'v', displayName: 'Alex', role: 'SUPPORTER' },
     ]);

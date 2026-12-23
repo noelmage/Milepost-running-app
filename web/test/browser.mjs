@@ -117,6 +117,42 @@ try {
   await page.evaluate(() => window.finish([{ ...window.lastSplit, id: 'result', elapsedSeconds: 12500 }]));
   await page.getByText(/Finish sighting .*3:28:20/).first().waitFor();
   console.log('PASS unknown finish, partial sighting, reopening and finish-line time');
+  const card = page.getByRole('region', { name: 'Next viewing stop' });
+  assert.equal(await card.count(), 0);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.evaluate(() => window.cardScenario('LIVE'));
+  await card.getByRole('heading', { name: 'Blue Bridge' }).waitFor();
+  await card.getByText('Check travel time').waitFor();
+  await card.getByText(/Alex checked in .*Bailey assigned .*1 skipping/).waitFor();
+  assert.equal(await card.getByText(/Leave by/).count(), 0);
+  assert.match(await card.getByRole('link', { name: 'Directions' }).getAttribute('href'), /travelmode=walking/);
+  const origin = card.getByLabel('Starting point');
+  await origin.selectOption('station');
+  await card.getByText(/Likely late/).waitFor();
+  await card.getByText(/Direct option .*Station/).waitFor();
+  assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await card.getByRole('button', { name: "I'm here" }).click();
+  await card.getByText('Stay here').waitFor();
+  await card.getByRole('button', { name: 'Skip for me' }).click();
+  await card.getByRole('heading', { name: 'Station' }).waitFor();
+  await page.evaluate(() => window.cardScenario('PLANNED'));
+  await card.getByRole('heading', { name: 'Blue Bridge' }).waitFor();
+  await origin.selectOption('station');
+  await card.getByText('Plan your departure').waitFor();
+  await page.getByRole('button', { name: 'Dry-Run', exact: true }).click();
+  await card.getByText(/Simulated clock/).waitFor();
+  assert.equal(await card.locator('button, a').count(), 0);
+  await page.getByRole('button', { name: 'Exit Dry-Run' }).click();
+  await page.evaluate(() => {
+    window.cardScenario('LIVE');
+    window.setSplits([{ id: 'seen', distanceKm: 12, elapsedSeconds: 3600, observedAtEpochMillis: Date.now(),
+      recordedByUid: 'a', verifiedAuthorName: 'Alex', note: '', createdAtMillis: Date.now() }]);
+  });
+  await card.getByRole('heading', { name: 'Station' }).waitFor();
+  await card.getByText(/Last confirmed .*just now/).waitFor();
+  await page.evaluate(() => window.setStops([]));
+  await page.getByText('No upcoming viewing stops on your route.').waitFor();
+  console.log('PASS next stop, origin, fallback, coverage, personal skip, planned race, rehearsal and sighting');
   await verifyOfflineStartup(path.resolve('dist'));
   // Exercise the real App, service worker and storage, with a synthetic account and crew.
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'milepost-session-'));

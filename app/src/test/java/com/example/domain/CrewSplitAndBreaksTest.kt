@@ -28,6 +28,27 @@ class CrewSplitAndBreaksTest {
     )
 
     @Test
+    fun nextViewingStopHonorsSightingsSkipsAndRehearsal() {
+        val plan = samplePlan()
+        val splits = listOf(SplitCheckIn(id = "seen", distanceKm = 10.0, elapsedSeconds = 3000))
+        val spots = listOf(
+            ViewingSpot(id = "seen", orderIndex = 0, distanceKm = 10.0),
+            ViewingSpot(id = "rest", orderIndex = 1, distanceKm = 12.0, spotType = "BREAK"),
+            ViewingSpot(id = "skip", orderIndex = 2, distanceKm = 15.0),
+            ViewingSpot(id = "next", orderIndex = 3, distanceKm = 20.0)
+        )
+        fun next(seconds: Int, preview: Boolean, skips: Set<String>): String? {
+            val schedule = PaceProjectionEngine.computeSchedule(plan, spots, splits, seconds, skips)
+            return PaceProjectionEngine.computeTelemetry(
+                plan, schedule, splits, PresetMarathonCourses.boston.routePoints, seconds, preview
+            ).nextSpot?.spot?.id
+        }
+        assertEquals("next", next(3000, false, setOf("skip")))
+        assertEquals("seen", next(2500, true, setOf("skip")))
+        assertNull(next(3000, false, setOf("skip", "next")))
+    }
+
+    @Test
     fun lateParkingAndBreakStayWithTheirReplacementCheerStop() {
         fun spot(name: String, km: Double, type: SpotType = SpotType.CHEER) =
             ViewingSpot(id = name, name = name, distanceKm = km, spotType = type.name)

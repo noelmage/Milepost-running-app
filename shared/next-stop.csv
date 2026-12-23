@@ -1,0 +1,12 @@
+etaSeconds,travelMinutes,bufferMinutes,running,action,spareMinutes,leaveSeconds
+1800,,5,true,UNKNOWN,,
+1800,0,5,true,STAY,,
+1800,10,5,false,PLAN,,900
+1800,10,5,true,WAIT,15,900
+960,5,5,true,WAIT,6,360
+900,5,5,true,GO,5,300
+600,5,5,true,GO,0,0
+599,5,5,true,TIGHT,-1,-1
+300,5,5,true,TIGHT,-5,-300
+299,5,5,true,SKIP,-6,-301
+-30,3,0,true,SKIP,-4,-210

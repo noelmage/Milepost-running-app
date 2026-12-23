@@ -65,7 +65,8 @@ data class RaceDayBundle(
     val currentUserId: String,
     val myCrewEntry: CrewMember?,
     val suggestedSpots: List<SuggestedSpotOption> = emptyList(),
-    val confirmedFinish: Int? = null
+    val confirmedFinish: Int? = null,
+    val decisionNowMillis: Long? = null
 ) {
     val isOrganizer: Boolean get() = plan.ownerId == currentUserId
     val isFinished: Boolean get() = plan.parsedRaceStatus() == RaceStatus.FINISHED
@@ -204,7 +205,12 @@ class RaceDayViewModel internal constructor(
                     currentUserId = currentUserId,
                     myCrewEntry = myCrewEntry,
                     suggestedSpots = suggestedSpots,
-                    confirmedFinish = confirmedFinish
+                    confirmedFinish = confirmedFinish,
+                    decisionNowMillis = when {
+                        previewSec != null -> start + effectiveElapsed * 1000L
+                        status == RaceStatus.LIVE || firstLocal != null -> nowMillis
+                        else -> null
+                    }
                 )
             )
         }
@@ -977,7 +983,7 @@ class RaceDayViewModel internal constructor(
 
     fun toggleSkipSpot(spotId: String) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (rehearsing || _isBusy.value) return
+        if (rehearsing || current.isFinished || _isBusy.value) return
         val currentlySkipped = current.myCrewEntry?.isSkipping(spotId) == true
         val skip = !currentlySkipped
         _isBusy.value = true
@@ -1128,7 +1134,7 @@ class RaceDayViewModel internal constructor(
 
     fun toggleItineraryCheckIn(spotId: String, spotName: String, undo: Boolean) {
         val current = (uiState.value as? UiState.Success)?.data ?: return
-        if (rehearsing || _isBusy.value) return
+        if (rehearsing || current.isFinished || _isBusy.value) return
         _isBusy.value = true
         viewModelScope.launch {
             try {

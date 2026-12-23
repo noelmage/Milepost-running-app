@@ -76,7 +76,7 @@ export function buildMapsNavigationUrl(
   lat: number,
   lng: number,
   spotName: string,
-  mode: 'transit' | 'driving' | 'walking' = 'transit',
+  mode: 'transit' | 'driving' | 'walking' | 'bicycling' = 'transit',
   address?: string,
 ): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -85,7 +85,7 @@ export function buildMapsNavigationUrl(
   const hasFullAddress = cleanAddress.includes(',');
   const encodedName = encodeURIComponent(spotName);
   if (isApple) {
-    const dirflg = mode === 'driving' ? 'd' : mode === 'walking' ? 'w' : 'r';
+    const dirflg = mode === 'driving' ? 'd' : mode === 'walking' ? 'w' : mode === 'bicycling' ? 'b' : 'r';
     if (hasFullAddress) {
       return `https://maps.apple.com/?daddr=${encodeURIComponent(cleanAddress)}&ll=${lat},${lng}&dirflg=${dirflg}`;
     }

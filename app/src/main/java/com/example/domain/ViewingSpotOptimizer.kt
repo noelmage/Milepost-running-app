@@ -705,8 +705,12 @@ object PaceProjectionEngine {
         }
 
         val position = ViewingSpotOptimizer.interpolatePointAtKm(routePoints, estimatedKm)
-        val nextSpot = schedule.firstOrNull { !it.passedByRunner && !it.isSkippedByMe && !it.isBreakStop && !it.isParkingStop }
-            ?: schedule.firstOrNull { !it.passedByRunner && !it.isSkippedByMe }
+        val seenKm = latestSplit?.takeIf { !previewModeActive || effectiveElapsedSeconds >= latestElapsed }
+            ?.distanceKm ?: -1.0
+        val nextSpot = schedule.firstOrNull {
+            !it.passedByRunner && !it.isSkippedByMe && !it.isBreakStop && !it.isParkingStop &&
+                it.spot.distanceKm > seenKm
+        }
         val minsUntilNext = nextSpot?.let {
             ((it.runnerElapsedSeconds - effectiveElapsedSeconds) / 60.0).roundToInt().coerceAtLeast(0)
         }

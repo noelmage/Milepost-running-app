@@ -90,6 +90,7 @@ import {
 import { courseCandidatesForPlan, rankSuggestions } from '../domain/suggestedSpotRanker';
 import { MilepostRepository } from '../firebase/repository';
 import { AddStopModal, AddStopTab, EditBreakTimeModal } from './AddStopModal';
+import { NextStopCard } from './NextStopCard';
 import { CourseMap } from './CourseMap';
 import {
   EditPlanDetailsModal,
@@ -467,6 +468,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   };
 
   const handleCheckInToggle = async (spot: ViewingSpot) => {
+    if (previewActive || plan.raceStatus === 'FINISHED') return;
     const alreadyHere = myMember ? isCrewCheckedInAt(myMember, spot.id) : false;
     try {
       if (alreadyHere) {
@@ -508,6 +510,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
   };
 
   const handleToggleSkipSpot = async (item: ComputedSpotSchedule) => {
+    if (previewActive || plan.raceStatus === 'FINISHED') return;
     const nextSkip = !item.isSkippedByMe;
     try {
       await repo.toggleSkipSpot(plan.id, item.spot.id, nextSkip, isOrganizer);
@@ -731,6 +734,18 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
     </section>
   ) : (
     <section className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-xs sm:p-5">
+      <NextStopCard
+        key={[plan.id, telemetry.nextSpot?.spot.id, myMember?.assignedSpotId, myMember?.status, previewActive].join('/')}
+        plan={plan}
+        schedule={schedule}
+        telemetry={telemetry}
+        now={previewActive ? (provisionalStart ?? plan.waveStartEpochMillis) + previewSeconds * 1000
+          : plan.raceStatus === 'LIVE' || provisionalStart !== null ? nowMillis : null}
+        member={myMember}
+        confirmed={serverSplits}
+        onCheckIn={item => void handleCheckInToggle(item.spot)}
+        onSkip={item => void handleToggleSkipSpot(item)}
+      />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -781,24 +796,6 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
           </span>
         </div>
       </div>
-
-      {/* Next Spot Banner */}
-      {telemetry.nextSpot ? (
-        <div className="mt-3.5 flex items-center justify-between gap-2 rounded-2xl bg-[var(--surface-variant)]/75 px-3.5 py-2.5 text-xs">
-          <div className="min-w-0">
-            <span className="font-semibold text-[var(--muted)]">Next station: </span>
-            <strong className="truncate text-[var(--foreground)]">
-              {telemetry.nextSpot.spot.name}
-            </strong>
-          </div>
-          <div className="font-mono-num shrink-0 font-bold text-[var(--primary)]">
-            ETA {formatClockTime(telemetry.nextSpot.runnerEtaEpochMillis)}
-            {telemetry.minutesUntilNextSpot !== null
-              ? ` · ${telemetry.minutesUntilNextSpot}m`
-              : ''}
-          </div>
-        </div>
-      ) : null}
 
       {/* Only the timeline and map are interactive during rehearsal. */}
       {!previewActive && <div className="mt-4 flex flex-wrap gap-2">

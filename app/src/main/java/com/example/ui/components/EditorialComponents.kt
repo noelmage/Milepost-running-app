@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.domain.TravelMode
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -71,7 +72,8 @@ object MapsNavigationHelper {
         longitude: Double,
         label: String,
         drivingMode: Boolean = false,
-        address: String = ""
+        address: String = "",
+        travelMode: TravelMode? = null
     ) {
         if (!latitude.isFinite() || !longitude.isFinite() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) {
             Toast.makeText(context, "Invalid coordinates for this spot.", Toast.LENGTH_SHORT).show()
@@ -85,7 +87,17 @@ object MapsNavigationHelper {
             drivingMode = drivingMode,
             address = cleanAddress
         ).toUri()
-        val intent = Intent(Intent.ACTION_VIEW, primaryUri).apply {
+        val mode = when (travelMode) {
+            TravelMode.WALK -> "walking"
+            TravelMode.TRANSIT_WALK -> "transit"
+            TravelMode.BIKE_WALK -> "bicycling"
+            null -> null
+        }
+        val destination = if (cleanAddress.contains(",")) Uri.encode(cleanAddress) else "$latitude,$longitude"
+        val directions = mode?.let {
+            "https://www.google.com/maps/dir/?api=1&destination=$destination&travelmode=$it".toUri()
+        }
+        val intent = Intent(Intent.ACTION_VIEW, directions ?: primaryUri).apply {
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
@@ -94,7 +106,7 @@ object MapsNavigationHelper {
             val modeParam = if (drivingMode) "&travelmode=driving" else ""
             val dest = if (cleanAddress.contains(",")) Uri.encode(cleanAddress) else "$latitude,$longitude"
             val webUri = "https://www.google.com/maps/dir/?api=1&destination=$dest$modeParam".toUri()
-            val fallback = Intent(Intent.ACTION_VIEW, webUri).apply {
+            val fallback = Intent(Intent.ACTION_VIEW, if (directions == null) webUri else primaryUri).apply {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {

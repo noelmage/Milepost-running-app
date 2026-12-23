@@ -859,7 +859,9 @@ private fun ItineraryPane(
                 onFinishRace = onFinishRace,
                 onReopenRace = onReopenRace,
                 onScrubPreview = onScrubPreview,
-                onOpenSplitSheet = onOpenSplitSheet
+                onOpenSplitSheet = onOpenSplitSheet,
+                onCheckIn = onCheckInSpot,
+                onSkip = onToggleSkipSpot
             )
         }
 
@@ -1169,7 +1171,9 @@ private fun LiveTelemetryHeaderCard(
     onFinishRace: () -> Unit,
     onReopenRace: () -> Unit,
     onScrubPreview: (Int?) -> Unit,
-    onOpenSplitSheet: () -> Unit
+    onOpenSplitSheet: () -> Unit,
+    onCheckIn: (String, String, Boolean) -> Unit,
+    onSkip: (String) -> Unit
 ) {
     val t = bundle.telemetry
     val status = bundle.plan.parsedRaceStatus()
@@ -1199,6 +1203,7 @@ private fun LiveTelemetryHeaderCard(
                     }
                 }
             } else {
+                NextStopCard(bundle, isBusy, onCheckIn, onSkip)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1248,38 +1253,6 @@ private fun LiveTelemetryHeaderCard(
                     }
                 }
 
-                if (t.nextSpot != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("NEXT VIEWING WINDOW", style = MilepostTextStyles.EditorialKicker, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(t.nextSpot.spot.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = RaceFormatters.formatClockTime(t.nextSpot.runnerEtaEpochMillis),
-                                    style = MilepostTextStyles.TelemetryMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "in ${t.minutesUntilNextSpot ?: 0} min",
-                                    style = MilepostTextStyles.TelemetrySmall,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
             // Dry-Run Preview Scrubber when Planned

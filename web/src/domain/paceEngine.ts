@@ -859,12 +859,12 @@ export function computeTelemetry(
       : roundToInt(plan.totalDistanceKm * projectedPace);
 
   const runnerPosition = interpolatePointAtKm(routePoints, estimatedKm);
-  const nextSpot =
-    schedule.find(
-      (s) => !s.passedByRunner && !s.isSkippedByMe && !s.isBreakStop && !s.isParkingStop,
-    ) ??
-    schedule.find((s) => !s.passedByRunner && !s.isSkippedByMe) ??
-    null;
+  // A sighting takes precedence over the ETA grace period, except when
+  // rehearsing an earlier part of the course.
+  const seenKm = latestSplit && (!previewModeActive || effectiveElapsedSeconds >= latestElapsed)
+    ? latestSplit.distanceKm : -1;
+  const nextSpot = schedule.find(s => !s.passedByRunner && !s.isSkippedByMe &&
+    !s.isBreakStop && !s.isParkingStop && s.spot.distanceKm > seenKm) ?? null;
   const minutesUntilNextSpot =
     nextSpot !== null
       ? Math.max(0, roundToInt((nextSpot.runnerElapsedSeconds - effectiveElapsedSeconds) / 60.0))
