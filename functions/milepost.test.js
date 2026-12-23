@@ -22,6 +22,15 @@ function setup() {
           set: async (data) => documents.set(`${path}/${key}`, data),
         };
       },
+      orderBy(field) {
+        return { limit: count => ({ get: async () => {
+          const docs = [...documents.entries()]
+            .filter(([key, data]) => key.startsWith(path + "/") && field in data)
+            .map(([, data]) => ({ data: () => data }))
+            .sort((a, b) => a.data()[field] - b.data()[field]).slice(0, count);
+          return { docs, size: docs.length };
+        } }) };
+      },
       where(field, operator, value) {
         function query(after) {
           return {
@@ -70,7 +79,7 @@ function setup() {
       const pending = new Map();
       const result = await callback({
         getAll(...refs) { return Promise.all(refs.map(ref => this.get(ref))); },
-        get: async (ref) => ({
+        get: async (ref) => ref.get ? ref.get() : ({
           exists: documents.has(ref.path),
           data: () => documents.get(ref.path),
         }),
@@ -137,6 +146,56 @@ const planInput = {
     crowdNote: "", transitTip: "", locked: false, transitMinutes: 0, congestionMinutes: 0,
   }],
 };
+
+test("only the owner publishes a time-limited snapshot with a separate read-only key", async () => {
+  const { documents, handlers, advance } = setup();
+  const { planId } = await handlers.createCheerPlan(call("owner", planInput));
+  const plan = documents.get("cheerPlans/" + planId);
+  const manage = (uid, action) => handlers.managePlanPreview(call(uid, { planId, action }));
+  const read = token => handlers.getPlanPreview({ data: { token } });
+  const unavailable = token => assert.rejects(read(token), { code: "not-found" });
+  await unavailable(plan.shareCode);
+  await unavailable("0".repeat(48));
+  await assert.rejects(manage(null, "publish"), { code: "unauthenticated" });
+  await assert.rejects(manage("other", "publish"), { code: "not-found" });
+  await assert.rejects(manage("owner", "bad"), { code: "invalid-argument" });
+  const spots = "cheerPlans/" + planId + "/spots/";
+  documents.set(spots + "parking", { spotType: "PARKING", orderIndex: 2, name: "Private lot" });
+  documents.set(spots + "break", { spotType: "BREAK", orderIndex: 3, name: "Private home" });
+  documents.set(spots + "early", { spotType: "CHEER", orderIndex: -1, name: "Park", distanceKm: 5,
+    crowdNote: "Private", address: "Private", latitude: 42, longitude: -71 });
+  const { token, expires } = await manage("owner", "publish");
+  assert.match(token, /^[0-9a-f]{48}$/);
+  assert.equal(expires, 604800000);
+  const before = structuredClone(documents);
+  const preview = await read(token);
+  assert.deepEqual(documents, before);
+  assert.deepEqual(preview, {
+    raceName: plan.raceName, start: plan.waveStartEpochMillis, created: 0, expires, useMiles: true,
+    stops: [
+      { name: "Park", distanceKm: 5, eta: plan.waveStartEpochMillis + 1500000 },
+      { name: "Viewing spot", distanceKm: 10, eta: plan.waveStartEpochMillis + 3000000 },
+    ],
+  });
+  documents.get(spots + "early").name = "Changed";
+  assert.deepEqual(await read(token), preview);
+  await assert.rejects(handlers.joinCheerPlan(call("other", { code: token })), { code: "invalid-argument" });
+  await assert.rejects(manage("other", "revoke"), { code: "not-found" });
+  const replacement = await manage("owner", "publish");
+  await unavailable(token);
+  assert.equal((await read(replacement.token)).stops[0].name, "Changed");
+  advance(expires);
+  await unavailable(replacement.token);
+  const third = await manage("owner", "publish");
+  await manage("owner", "revoke");
+  await unavailable(third.token);
+  const fourth = await manage("owner", "publish");
+  await handlers.rotateCrewCode(call("owner", { planId }));
+  await unavailable(fourth.token);
+  const fifth = await manage("owner", "publish");
+  await handlers.deleteCheerPlan(call("owner", { planId }));
+  await unavailable(fifth.token);
+});
 
 test("creation assigns an opaque plan ID and a server-issued crew code", async () => {
   const { documents, handlers } = setup();

@@ -1,3 +1,4 @@
+import { PreviewSharing, type ManagePreview } from './PreviewSharing';
 import { Dialog } from './Dialog';
 import React, { useState } from 'react';
 import { Check, CheckCircle2, Copy, Route, Share2, Sparkles, Upload, X } from 'lucide-react';
@@ -1090,12 +1091,14 @@ export const EditPlanDetailsModal: React.FC<EditPlanDetailsModalProps> = ({
 
 /* ── Share Cheering Card Modal ── */
 interface ShareItineraryModalProps {
+  managePreview?: ManagePreview;
   plan: CheerPlan;
   schedule: ComputedSpotSchedule[];
   onClose: () => void;
 }
 
 export const ShareItineraryModal: React.FC<ShareItineraryModalProps> = ({
+  managePreview,
   plan,
   schedule,
   onClose,
@@ -1135,6 +1138,9 @@ export const ShareItineraryModal: React.FC<ShareItineraryModalProps> = ({
       subtitle={`Crew join code: ${plan.shareCode}`}
       onClose={onClose}
     >
+      {managePreview && <PreviewSharing key={plan.shareCode} manage={managePreview} finished={plan.raceStatus === 'FINISHED'} />}
+      <h3 className="mb-2 font-bold">Private crew invitation</h3>
+      <p className="mb-2 text-xs">This includes the join code, runner details and notes. Share only with your crew.</p>
       <pre className="max-h-72 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--foreground)]">
         {text}
       </pre>
@@ -1153,7 +1159,7 @@ export const ShareItineraryModal: React.FC<ShareItineraryModalProps> = ({
           className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[var(--primary)] px-4 text-sm font-semibold text-white hover:bg-[var(--primary-dark)]"
         >
           <Share2 className="h-4 w-4" />
-          Share Link
+          Invite crew
         </button>
       </div>
     </ModalShell>

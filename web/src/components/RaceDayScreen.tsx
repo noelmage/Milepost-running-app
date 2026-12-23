@@ -2600,6 +2600,7 @@ export const RaceDayScreen: React.FC<RaceDayScreenProps> = ({
 
       {shareOpen ? (
         <ShareItineraryModal
+          managePreview={isOrganizer ? action => repo.managePlanPreview(plan.id, action) : undefined}
           plan={plan}
           schedule={schedule}
           onClose={() => setShareOpen(false)}

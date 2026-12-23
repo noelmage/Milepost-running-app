@@ -34,6 +34,10 @@ export class MilepostRepository {
     callback([]);
     return noop;
   }
+  async managePlanPreview(planId, action) {
+    if (planId !== plan.id) throw Error('Unexpected plan');
+    return action === 'publish' ? { token: 'ab'.repeat(24) } : {};
+  }
   async syncSplit(split) {
     // A stale navigator.onLine value must never acknowledge an offline write.
     const response = await fetch('/test-splits', { method: 'POST', headers: { 'X-Split-Id': split.id } });

@@ -27,11 +27,27 @@ const RaceDayScreen = React.lazy(() =>
   import('./components/RaceDayScreen').then(m => ({ default: m.RaceDayScreen })),
 );
 
-export const App: React.FC = () => (
-  <React.Suspense fallback={<p role="status" className="safe-top p-6 text-center">Opening Milepost…</p>}>
-    <Milepost />
-  </React.Suspense>
-);
+const Demo = React.lazy(() => import('./components/Demo'));
+const PlanPreview = React.lazy(() => import('./components/PlanPreview'));
+
+export const App: React.FC = () => {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    function navigate() {
+      setHash(window.location.hash);
+      window.scrollTo(0, 0);
+    }
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, []);
+  // Public pages never mount the live repository, split queue or crew subscriptions.
+  return (
+    <React.Suspense fallback={<p role="status" className="safe-top p-6 text-center">Opening Milepost…</p>}>
+      {hash === '#demo' ? <Demo /> : hash.startsWith('#preview=')
+        ? <PlanPreview key={hash} token={hash.slice('#preview='.length)} /> : <Milepost />}
+    </React.Suspense>
+  );
+};
 
 const Milepost: React.FC = () => {
   const [services, setServices] = useState<MilepostFirebaseServices | null>(null);
@@ -258,20 +274,8 @@ const Milepost: React.FC = () => {
   };
 
   if (bootError) {
-    return (
-      <div className="safe-top safe-bottom flex min-h-full items-center justify-center p-6">
-        <div className="max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center shadow-sm">
-          <h1 className="font-display text-2xl font-bold text-[var(--foreground)]">
-            Milepost Setup Needed
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">{bootError}</p>
-          <button type="button" onClick={() => window.location.reload()}
-            className="mt-4 min-h-11 rounded-xl bg-[var(--primary)] px-5 text-white">
-            Retry
-          </button>
-        </div>
-      </div>
-    );
+    return <AuthScreen pendingJoinCode={pendingJoinCode} setupFailed busy={false}
+      error={bootError} onSignIn={() => window.location.reload()} />;
   }
 
   if (!authReady || !services || (user && !repo)) {

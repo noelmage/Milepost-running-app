@@ -1,101 +1,58 @@
 import React, { useState } from 'react';
-import { Compass, Share, Smartphone, Ticket, X } from 'lucide-react';
+import { ArrowRight, Clock3, MapPin, UsersRound, Share, X } from 'lucide-react';
 import { isIosDevice, isStandalonePwa } from '../firebase/auth';
+import { PublicHeader } from './PublicHeader';
+import { HarborMap } from './HarborMap';
 
 interface AuthScreenProps {
   pendingJoinCode: string | null;
   error: string | null;
   busy: boolean;
   onSignIn: () => void;
+  setupFailed?: boolean;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({
-  pendingJoinCode,
-  error,
-  busy,
-  onSignIn,
-}) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ pendingJoinCode, error, busy, onSignIn, setupFailed }) => {
   const [showIosTip, setShowIosTip] = useState(() => isIosDevice() && !isStandalonePwa());
-
-  return (
-    <div className="safe-top safe-bottom flex min-h-full flex-col items-center justify-center px-5 py-10">
-      <div className="w-full max-w-md space-y-6">
-        {/* Editorial Masthead Card */}
-        <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-7 shadow-sm">
-          <div className="mb-5 flex items-center gap-3.5">
-            <img
-              src="/icons/icon-192.png"
-              alt="Milepost icon"
-              className="h-14 w-14 rounded-2xl border border-[var(--border)] shadow-xs"
-            />
-            <div>
-              <p className="editorial-kicker text-[var(--primary)]">Race-Day Companion</p>
-              <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--foreground)]">
-                Milepost
-              </h1>
-            </div>
-          </div>
-
-          <p className="text-sm leading-relaxed text-[var(--muted)]">
-            Coordinate marathon cheer spots, watch live pace projections recalculate after every
-            split, and keep your whole crew synchronized across Android, iPhone, and desktop.
-          </p>
-
-          {pendingJoinCode ? (
-            <div className="mt-5 flex items-center gap-2.5 rounded-2xl border border-[var(--secondary)]/30 bg-[var(--secondary-container)] px-4 py-3 text-sm text-[var(--on-secondary-container)]">
-              <Ticket className="h-4 w-4 shrink-0" />
-              <span>
-                Crew invite code <strong className="font-mono-num">{pendingJoinCode}</strong> ready
-                — sign in to join right away.
-              </span>
-            </div>
-          ) : null}
-
-          {error ? (
-            <div
-              role="alert"
-              className="mt-5 rounded-2xl border border-[var(--destructive)]/30 bg-[var(--destructive-container)] px-4 py-3 text-sm text-[var(--on-destructive-container)]"
-            >
-              {error}
-            </div>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={onSignIn}
-            disabled={busy}
-            className="mt-6 flex min-h-[48px] w-full items-center justify-center gap-3 rounded-2xl bg-[var(--primary)] px-5 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--primary-dark)] active:scale-[0.99] disabled:opacity-60"
-          >
-            <Compass className="h-5 w-5" />
-            {busy ? 'Opening Google Sign-In…' : 'Sign in with Google'}
-          </button>
-
-          <p className="mt-4 text-center text-xs text-[var(--subtle)]">
-            Companion access for joining &amp; coordinating existing crew plans.
-          </p>
-        </div>
-
-        {/* Dismissible iPhone Home Screen Install Guidance */}
-        {showIosTip ? (
-          <div className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface-variant)]/70 p-4 pr-10 text-xs leading-relaxed text-[var(--muted)]">
-            <button
-              type="button"
-              onClick={() => setShowIosTip(false)}
-              aria-label="Dismiss install tip"
-              className="absolute top-2.5 right-2.5 flex h-7 w-7 items-center justify-center rounded-full text-[var(--subtle)] hover:bg-[var(--surface)]"
-            >
-              <X className="h-4 w-4" />
+  return <div className="mp-public safe-top safe-bottom">
+    <PublicHeader home />
+    <main>
+      <div className="mp-hero">
+        <section>
+          <p className="mp-kicker">Race day for spectators</p>
+          <h1>See your runner.<br /><em>Then see them again.</em></h1>
+          <p className="mp-lead">Find your next cheering spot, know when to leave and see who’s already there. Milepost updates the plan as your crew spots your runner.</p>
+          {pendingJoinCode && <p className="mp-invite">You’ve been invited to a crew. Sign in to join with <strong>{pendingJoinCode}</strong>.</p>}
+          {setupFailed && <h2 className="mt-4 font-bold">Milepost Setup Needed</h2>}
+          {error && <p className="my-3 text-[var(--destructive)]" role="alert">{error}</p>}
+          <div className="mp-actions">
+            <a href="#demo" className={pendingJoinCode ? 'mp-outline' : 'mp-primary'}>Try a sample race <ArrowRight size={18}/></a>
+            <button type="button" className={pendingJoinCode ? 'mp-primary' : 'mp-outline'} onClick={onSignIn} disabled={busy}>
+              {setupFailed ? 'Retry' : busy ? 'Opening Google Sign-In…' : 'Sign in with Google'}
             </button>
-            <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--foreground)]">
-              <Smartphone className="h-3.5 w-3.5 text-[var(--primary)]" />
-              Install Milepost on your iPhone
-            </div>
-            In Safari, tap <Share className="mx-0.5 inline h-3.5 w-3.5 align-text-bottom" />{' '}
-            <strong>Share</strong> and choose <strong>Add to Home Screen</strong> for full-screen
-            race-day access and offline schedule caching.
           </div>
-        ) : null}
+          <p className="mp-caption">Try the demo without an account. Sign in to create or join a crew.</p>
+        </section>
+        <a className="mp-poster" href="#demo" aria-label="Explore the Harbor Half demo">
+          <div className="mp-poster-head"><span>Harbor Half</span><small>Sample race</small></div>
+          <HarborMap />
+          <div className="mp-ticket">
+            <div><p className="mp-kicker">Next stop · 15 km</p><h2>River Park</h2></div>
+            <div className="text-right"><small>Runner ETA</small><p className="font-mono-num font-bold">9:15 AM</p></div>
+            <p className="mp-strip"><Clock3 size={18}/>Leave by 8:58 AM <ArrowRight className="ml-auto" size={18}/></p>
+          </div>
+        </a>
       </div>
-    </div>
-  );
+      <section className="mp-benefits" aria-label="How Milepost works">
+        <div><MapPin/><h2>Pick your spots</h2><p>Start with a marathon course or import your own route. Add viewing stops, parking and breaks.</p></div>
+        <div><Clock3/><h2>Make the next call</h2><p>Compare travel time with your runner’s expected arrival. Stay, move or skip a stop just for you.</p></div>
+        <div><UsersRound/><h2>Keep the crew together</h2><p>Check in and share sightings. Open your plan online first, then log splits offline and sync when you reconnect.</p></div>
+      </section>
+      {showIosTip && <div className="mp-invite flex items-center gap-3">
+        <Share size={20}/><p className="flex-1">In Safari, tap Share and Add to Home Screen for quick access on race day.</p>
+        <button aria-label="Dismiss install tip" onClick={() => setShowIosTip(false)}><X size={20}/></button>
+      </div>}
+    </main>
+    <footer>Android · iPhone web · Desktop <span>Estimates use pace and crew sightings. No runner GPS required.</span></footer>
+  </div>;
 };

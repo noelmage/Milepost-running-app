@@ -615,6 +615,7 @@ fun RaceDayCommandScreen(
                                         CrewAndSplitsPane(
                                             bundle = data,
                                             isBusy = isBusy,
+                                            onManagePreview = viewModel::managePlanPreview,
                                             onRotateCrewCode = viewModel::rotateCrewCode,
                                             onRemoveCrewMember = viewModel::removeCrewMember,
                                             onOpenSplitSheet = {
@@ -1582,6 +1583,7 @@ private fun FullMapTabPane(
 private fun CrewAndSplitsPane(
     bundle: RaceDayBundle,
     isBusy: Boolean,
+    onManagePreview: (Boolean, (String?) -> Unit) -> Unit,
     onRotateCrewCode: () -> Unit,
     onRemoveCrewMember: (String) -> Unit,
     onOpenSplitSheet: () -> Unit,
@@ -1601,6 +1603,7 @@ private fun CrewAndSplitsPane(
                     role = if (owner) CrewRole.ORGANIZER.name else CrewRole.SUPPORTER.name
                 )
             }
+    var previewLink by remember(bundle.plan.id, bundle.plan.shareCode) { mutableStateOf<String?>(null) }
     var confirmRotate by remember(bundle.plan.id) { mutableStateOf(false) }
     var memberToRemove by remember(bundle.plan.id) { mutableStateOf<CrewMember?>(null) }
     var selectedStatus by remember(myCrew?.status) {
@@ -1618,6 +1621,28 @@ private fun CrewAndSplitsPane(
         contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (bundle.isOrganizer) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorialSectionKicker("Read-only preview")
+                    Text("Anyone with the link can see the race name, start, viewing stop names, distances and target times for seven days. Check names for private details. No crew access or live updates.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("Each new link replaces the previous snapshot.", style = MaterialTheme.typography.bodySmall)
+                    previewLink?.let { link ->
+                        Button(onClick = { MapsNavigationHelper.shareItineraryText(context, "Milepost preview", link) },
+                            enabled = !isBusy) { Text("Share preview link") }
+                    }
+                    if (!bundle.isFinished) {
+                        OutlinedButton(onClick = { onManagePreview(true) { previewLink = it } }, enabled = !isBusy) {
+                            Text(if (previewLink == null) "Create preview link" else "Replace preview link")
+                        }
+                    }
+                    TextButton(onClick = { onManagePreview(false) { previewLink = it } }, enabled = !isBusy) {
+                        Text("Revoke preview")
+                    }
+                }
+            }
+        }
         // Crew Invite Code Card
         item {
             Surface(
@@ -1630,7 +1655,7 @@ private fun CrewAndSplitsPane(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    EditorialSectionKicker("Share With Friends", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    EditorialSectionKicker("Private crew invitation", color = MaterialTheme.colorScheme.onPrimaryContainer)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

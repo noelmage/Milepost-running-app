@@ -248,10 +248,69 @@ async function verifyOfflineStartup(dist, signedIn = false) {
     await app.getByRole('button', { name: 'Retry' }).click();
     await signIn.waitFor();
     console.log('PASS missing offline configuration and online retry');
+    await checkPublicPages(app, url);
   } finally {
     await context.close();
     server.close();
   }
+}
+
+async function checkPublicPages(app, url) {
+  const demo = app.getByRole('link', { name: 'Try a sample race' });
+  await app.setViewportSize({ width: 375, height: 812 });
+  await demo.waitFor();
+  assert(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await demo.click();
+  const card = app.getByRole('region', { name: 'Next viewing stop' });
+  await card.getByText('Leave in 7 min').waitFor();
+  await app.getByRole('checkbox', { name: /four minutes early/ }).check();
+  await card.getByText(/Leave now/).waitFor();
+  await app.getByRole('slider', { name: 'Sample clock' }).press('End');
+  await card.getByText(/Likely late/).waitFor();
+  await card.getByText('Skip for me').click();
+  await card.getByRole('heading', { name: 'Old Port' }).waitFor();
+  await app.getByText('Undo last skip').click();
+  await card.getByRole('heading', { name: 'River Park' }).waitFor();
+  await card.getByText("I'm here", { exact: true }).click();
+  await card.getByText('Stay here').waitFor();
+  await app.getByText('Reset demo').click();
+  await card.getByText('Leave in 7 min').waitFor();
+  assert.equal(await card.getByRole('link').count(), 0);
+  assert(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await app.context().setOffline(true);
+  await app.reload();
+  await card.getByText('Leave in 7 min').waitFor();
+  await app.context().setOffline(false);
+  const token = 'ab'.repeat(24);
+  let requests = 0;
+  await app.route('**/getPlanPreview', async route => {
+    requests++;
+    const request = route.request();
+    assert.equal(request.method(), 'POST');
+    assert.equal(request.headers().authorization, undefined);
+    assert.deepEqual(request.postDataJSON(), { data: { token } });
+    await route.fulfill({
+      status: requests === 1 ? 200 : 404,
+      headers: { 'access-control-allow-origin': '*' },
+      json: { result: { raceName: 'Harbor Run', start: 1800000000000, created: 1800000000000,
+        expires: 1800604800000, useMiles: false, stops: [{ name: 'North Pier', distanceKm: 10, eta: 1800003000000 }] } },
+    });
+  });
+  await app.goto(url + '/#preview=' + token);
+  await app.getByText('North Pier').waitFor();
+  assert.equal(await app.getByRole('button').count(), 0);
+  assert.equal(await app.getByText(/Sign in with Google|Join code|Log Split/).count(), 0);
+  await app.reload();
+  await app.getByText(/link has expired/).waitFor();
+  assert.equal(await app.getByText('North Pier').count(), 0);
+  await app.goto(url + '/#preview=ABC123');
+  await app.getByText(/link has expired/).waitFor();
+  assert.equal(requests, 2);
+  await app.goto(url + '/?code=ABC123');
+  await app.getByText('ABC123').waitFor();
+  await app.getByRole('button', { name: 'Sign in with Google' }).waitFor();
+  assert.equal(requests, 2);
+  console.log('PASS public landing, local offline demo, guest snapshot, revoked link and private invite');
 }
 
 async function checkReconnect(app, url, receipts) {
@@ -274,6 +333,16 @@ async function checkReconnect(app, url, receipts) {
   await plan.click();
   const log = app.getByRole('button', { name: 'Log Split', exact: true }).first();
   await log.waitFor();
+  await app.getByRole('button', { name: 'Share itinerary' }).click();
+  const share = app.getByRole('dialog');
+  await share.getByText('Create preview link').click();
+  const preview = share.getByLabel('Preview link', { exact: true });
+  await preview.waitFor();
+  assert.equal(await preview.inputValue(), url + '/#preview=' + 'ab'.repeat(24));
+  await share.getByText('Revoke preview').click();
+  await share.getByText('Preview access turned off.').waitFor();
+  assert.equal(await preview.count(), 0);
+  await app.keyboard.press('Escape');
   console.log('First plan open under 75 ms latency and 4 Mbps, milliseconds', Math.round(performance.now() - start));
   await session.send('Network.emulateNetworkConditionsByRule', { matchedNetworkConditions: [] });
   // After a service-worker navigation Chromium can report an online navigator

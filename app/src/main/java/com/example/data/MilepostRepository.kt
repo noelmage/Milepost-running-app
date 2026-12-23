@@ -769,6 +769,22 @@ class MilepostRepository(
             "planId" to planId, "expectedStart" to expectedStart, "correctedStart" to correctedStart
         ))
 
+    suspend fun managePlanPreview(planId: String, publish: Boolean): Result<String?> {
+        return try {
+            requireUserId()
+            val action = if (publish) "publish" else "revoke"
+            val response = functions.getHttpsCallable("managePlanPreview")
+                .call(mapOf("planId" to planId, "action" to action)).await()
+            val token = (response.data as? Map<*, *>)?.get("token") as? String
+            if (publish) check(token != null && token.matches(Regex("[a-f0-9]{48}")))
+            Result.success(token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun rotateCrewCode(planId: String): Result<Unit> =
         manageCrew("rotateCrewCode", mapOf("planId" to planId))
 

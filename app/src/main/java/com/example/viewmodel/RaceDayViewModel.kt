@@ -1098,6 +1098,25 @@ class RaceDayViewModel internal constructor(
         }
     }
 
+    fun managePlanPreview(publish: Boolean, onResult: (String?) -> Unit) {
+        val current = (uiState.value as? UiState.Success)?.data ?: return
+        if (rehearsing || _isBusy.value || !current.isOrganizer || (publish && current.isFinished)) return
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                repository.managePlanPreview(planId, publish).fold(
+                    onSuccess = { token ->
+                        onResult(token?.let { "https://milepost.web.app/#preview=" + it })
+                        _snackbarMessage.value = if (publish) "Preview ready for seven days." else "Preview access turned off."
+                    },
+                    onFailure = { _snackbarMessage.value = "Could not update the preview. Check your connection and try again." }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun rotateCrewCode() = manageCrew("Crew code replaced.", "Could not replace the crew code.") {
         repository.rotateCrewCode(planId)
     }

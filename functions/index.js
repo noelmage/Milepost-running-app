@@ -22,8 +22,8 @@ const handlers = createMilepostHandlers({
   }),
 });
 
-function milepostCallable(handler) {
-  return onCall(async (request) => {
+function milepostCallable(handler, options = {}) {
+  return onCall(options, async (request) => {
     try {
       return await handler(request);
     } catch (error) {
@@ -40,6 +40,8 @@ function milepostCallable(handler) {
 }
 
 exports.createCheerPlan = milepostCallable(handlers.createCheerPlan);
+exports.managePlanPreview = milepostCallable(handlers.managePlanPreview);
+exports.getPlanPreview = milepostCallable(handlers.getPlanPreview, { maxInstances: 5 });
 exports.joinCheerPlan = milepostCallable(handlers.joinCheerPlan);
 exports.correctInferredStart = milepostCallable(handlers.correctInferredStart);
 exports.rotateCrewCode = milepostCallable(handlers.rotateCrewCode);

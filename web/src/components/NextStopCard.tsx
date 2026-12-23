@@ -7,6 +7,7 @@ import { estimateTransfer } from '../domain/paceEngine';
 import { resolveSpotNavigationAddress } from '../domain/presetCourses';
 
 interface Props {
+  demo?: boolean;
   plan: CheerPlan;
   schedule: ComputedSpotSchedule[];
   telemetry: LiveRaceTelemetry;
@@ -38,7 +39,7 @@ function evidence(split: SplitCheckIn, plan: CheerPlan, now: number | null) {
     (age < 0 ? '' : age === 0 ? ' · just now' : ' · ' + age + ' min ago');
 }
 
-export function NextStopCard({ plan, schedule, telemetry, now, member, confirmed, onCheckIn, onSkip }: Props) {
+export function NextStopCard({ demo = false, plan, schedule, telemetry, now, member, confirmed, onCheckIn, onSkip }: Props) {
   const [choice, setChoice] = useState('');
   const target = telemetry.nextSpot;
   if (!target || target.isBreakStop || target.isParkingStop) {
@@ -130,13 +131,13 @@ export function NextStopCard({ plan, schedule, telemetry, now, member, confirmed
         </>}
       </div>
       {!preview && <div className="flex flex-wrap gap-1.5">
-        <a href={buildMapsNavigationUrl(spot.latitude, spot.longitude, spot.name,
+        {!demo && <a href={buildMapsNavigationUrl(spot.latitude, spot.longitude, spot.name,
           mode === 'WALK' ? 'walking' : mode === 'BIKE_WALK' ? 'bicycling' : 'transit',
           resolveSpotNavigationAddress(plan, spot))}
           target="_blank" rel="noopener noreferrer"
           className={actionStyle + ' gap-1.5 bg-[var(--primary)] text-white dark:text-[#351008]'}>
           <Navigation className="h-4 w-4" />Directions
-        </a>
+        </a>}
         <button type="button" className={actionStyle + ' border border-[var(--border)]'}
           onClick={() => onCheckIn(target)}>{here ? 'Undo check-in' : "I'm here"}</button>
         <button type="button" className={actionStyle + ' text-[var(--muted)]'}

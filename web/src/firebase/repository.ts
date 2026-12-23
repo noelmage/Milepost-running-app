@@ -794,6 +794,14 @@ export class MilepostRepository {
     await httpsCallable(this.functions, 'correctInferredStart')({ planId, expectedStart, correctedStart });
   }
 
+  async managePlanPreview(planId: string, action: 'publish' | 'revoke') {
+    this.requireUser();
+    const change = httpsCallable<{ planId: string; action: string }, { token?: string; expires?: number }>(
+      this.functions, 'managePlanPreview',
+    );
+    return (await change({ planId, action })).data;
+  }
+
   async rotateCrewCode(planId: string): Promise<void> {
     this.requireUser();
     const callable = httpsCallable<{ planId: string }, unknown>(

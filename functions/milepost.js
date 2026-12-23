@@ -1,4 +1,4 @@
-const { randomInt } = require("node:crypto");
+const { randomBytes, randomInt } = require("node:crypto");
 const { createPlanDeletion } = require("./planDeletion");
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -146,6 +146,62 @@ function createMilepostHandlers({
       if (created) return { planId: planRef.id };
     }
     throw new HttpsError("unavailable", "Could not issue a crew code. Try again.");
+  }
+
+  // The server-only invitation is retired atomically with its plan or crew code.
+  // Freeze a separate, opt-in snapshot. Future edits must never appear on an old link.
+  async function managePlanPreview(request) {
+    const uid = requireUser(request);
+    const { planId, action } = request.data ?? {};
+    const planRef = planDocument(planId);
+    requireValid(action === "publish" || action === "revoke", "Choose a preview action.");
+    return db.runTransaction(async transaction => {
+      const plan = await organizerPlan(transaction, planRef, uid);
+      const inviteRef = db.collection("shareCodes").doc(plan.shareCode);
+      const invite = (await transaction.get(inviteRef)).data();
+      if (invite?.planId !== planId || invite.ownerId !== uid) {
+        throw new HttpsError("failed-precondition", "Replace the crew code before sharing a preview.");
+      }
+      if (action === "revoke") {
+        transaction.update(inviteRef, { previewKey: null, preview: null });
+        return {};
+      }
+      if (plan.raceStatus === "FINISHED") {
+        throw new HttpsError("failed-precondition", "This race has finished.");
+      }
+      const rows = await transaction.get(planRef.collection("spots").orderBy("orderIndex").limit(52));
+      const stops = rows.docs.map(doc => doc.data())
+        .filter(spot => spot.spotType === undefined || spot.spotType === "CHEER")
+        .map(({ name, distanceKm }) => ({
+          name, distanceKm,
+          eta: plan.waveStartEpochMillis + Math.round(distanceKm * plan.targetPaceSecPerKm) * 1000,
+        }));
+      if (!stops.length || rows.size > 51) {
+        throw new HttpsError("failed-precondition", "Use a plan with a viewing stop and at most 51 stops.");
+      }
+      const created = clock();
+      const expires = created + 7 * 24 * 60 * 60 * 1000;
+      const previewKey = randomBytes(24).toString("hex");
+      const preview = {
+        raceName: plan.raceName, start: plan.waveStartEpochMillis, useMiles: plan.useMiles,
+        created, expires, stops,
+      };
+      transaction.update(inviteRef, { previewKey, preview });
+      return { token: previewKey, expires };
+    });
+  }
+
+  async function getPlanPreview(request) {
+    const token = request.data?.token;
+    const unavailable = new HttpsError("not-found", "This preview is unavailable.");
+    if (typeof token !== "string" || !/^[a-f0-9]{48}$/.test(token)) throw unavailable;
+    const matches = await db.collection("shareCodes").where("previewKey", "==", token).limit(1).get();
+    const preview = matches.docs[0]?.data().preview;
+    if (!preview || !(preview.expires > clock())) throw unavailable;
+    // Never return the invite, document IDs, coordinates, notes, crew or runner fields.
+    const { raceName, start, useMiles, created, expires, stops } = preview;
+    return { raceName, start, useMiles, created, expires,
+      stops: stops.map(({ name, distanceKm, eta }) => ({ name, distanceKm, eta })) };
   }
 
   async function joinCheerPlan(request) {
@@ -412,6 +468,7 @@ function createMilepostHandlers({
   }
 
   return {
+    managePlanPreview, getPlanPreview,
     createCheerPlan, joinCheerPlan, correctInferredStart, rotateCrewCode, removeCrewMember, monitorCrewCodeGuessing,
     logSplitCheckIn, deleteCheerPlan, cleanUpPlans: planDeletion.cleanUpPlans,
   };

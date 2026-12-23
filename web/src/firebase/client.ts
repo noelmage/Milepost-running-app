@@ -15,7 +15,7 @@ function isLocalhost(): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
 }
 
-const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID || 'def-con-34-badge-ops';
+export const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID || 'def-con-34-badge-ops';
 // localStorage is origin-scoped. Only reuse public options for this build's project.
 const configKey = 'milepost_hosting_v1_' + projectId;
 
